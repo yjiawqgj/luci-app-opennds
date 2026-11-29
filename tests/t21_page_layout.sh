@@ -2,7 +2,7 @@
 # t21：页面结构与四开关体验修复的静态断言
 #  - 导航顺序：概览 → 区域识别 → 自动认证 → 可信任 → 黑名单 → 访问限制 → Walled Garden → 路由器访问 → 设置
 #  - 会话管理页已删除；特权客户端改名可信任客户端；自动认证独立成页
-#  - 概览四卡去掉说明文字；三卡状态跨刷新缓存；黄灯存活期超时兜底
+#  - 概览四卡说明文字；三卡状态跨刷新缓存；黄灯存活期超时兜底
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 V="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_manager"
@@ -34,7 +34,11 @@ has "$V/autoauth.js" "_('自动认证')" '自动认证页标题'
 no "$V/exempt.js" "_('特权客户端')" '可信任页无旧标题'
 
 echo '== B. 概览文案 =='
-no "$V/overview.js" "ovd-ctrl-hint" '四卡说明已去掉'
+has "$V/overview.js" "ovd-ctrl-hint" '四卡说明已加上'
+has "$V/overview.js" '_('"'"'建议：停止强制门户后关闭刷新可以节省系统资源。'"'"')' '刷新说明文案'
+has "$V/overview.js" '_('"'"'运行强制门户系统。'"'"')' '接管说明文案'
+has "$V/overview.js" '_('"'"'允许启动强制门户进程。'"'"')' '进程说明文案'
+has "$V/overview.js" '_('"'"'跟随系统启动。'"'"')' '服务说明文案'
 no "$V/overview.js" "_('免认证客户端')" '无旧卡片文案'
 no "$V/overview.js" "_('移除免认证')" '无旧按钮文案'
 has "$V/overview.js" "_('自动认证')" '新卡片文案'
