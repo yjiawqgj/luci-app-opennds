@@ -1867,18 +1867,18 @@ return view.extend({
 						])
 					])
 				]),
-				/* 2 休眠：auto_run */
+				/* 2 接管：auto_run */
 				E('div', { 'class': 'ovd-ctrl' }, [
-					E('div', { 'class': 'ovd-ctrl-name' }, _('休眠')),
+					E('div', { 'class': 'ovd-ctrl-name' }, _('接管')),
 					E('div', { 'class': 'ovd-ctrl-head' }, [
 						E('div', { 'class': 'ovd-ctrl-title' }, autorunText),
 						autorunSwitch
 					]),
 					E('div', { 'class': 'ovd-ctrl-op' })
 				]),
-				/* 3 启用：option enabled */
+				/* 3 进程：option enabled */
 				E('div', { 'class': 'ovd-ctrl' }, [
-					E('div', { 'class': 'ovd-ctrl-name' }, _('启用')),
+					E('div', { 'class': 'ovd-ctrl-name' }, _('进程')),
 					E('div', { 'class': 'ovd-ctrl-head' }, [
 						E('div', { 'class': 'ovd-ctrl-title' }, enabledText),
 						enabledSwitch

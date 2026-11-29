@@ -94,7 +94,7 @@ esac
 echo "== D. 四张卡片的顺序与联动 =="
 labels=$(grep "ovd-ctrl-name" "$V/overview.js" |
 	sed -n "s/.*_('\([^']*\)').*/\1/p" | tr '\n' ' ')
-ck "顺序=运行状态 休眠 启用 服务" '运行状态 休眠 启用 服务' "$labels"
+ck "顺序=运行状态 接管 进程 服务" '运行状态 接管 进程 服务' "$labels"
 assert_has "$V/overview.js" 'bootText.textContent = on ? _('"'"'已开启'"'"') : _('"'"'已关闭'"'"')' '服务标题 已开启/已关闭'
 assert_has "$V/overview.js" 'autorunText.textContent = on ? _('"'"'已唤醒'"'"') : _('"'"'已休眠'"'"')' '休眠标题 已唤醒/已休眠'
 assert_has "$V/overview.js" 'enabledText.textContent = on ? _('"'"'启用'"'"') : _('"'"'未启用'"'"')' '启用标题 启用/未启用'

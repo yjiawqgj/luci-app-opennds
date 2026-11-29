@@ -355,8 +355,13 @@ return view.extend({
 				E('div', { 'style': 'display:flex;align-items:center;gap:12px;margin-top:10px;flex-wrap:wrap' }, [
 					E('span', { 'style': 'font-size:12px;color:#657585;min-width:56px' }, _('状态')),
 					retainSelect = E('select', {
-						'class': 'cpd-input', 'style': 'min-width:96px;height:36px;padding:0 8px',
-						'change': function () { renderRetain(); }
+						'style': 'min-width:96px;width:auto;height:36px;padding:0 8px;' +
+							'font-family:inherit;font-size:14px;border:1px solid #d7dde3;' +
+							'border-radius:6px;background:#fff;color:#222a31',
+						'change': function () {
+							state.retainEnabled = retainSelect.value;
+							renderRetain();
+						}
 					}, [
 						E('option', { value: 'default' }, _('默认')),
 						E('option', { value: 'on' }, _('开启'))

@@ -108,6 +108,37 @@ APPLY.start = function (ui) {
 	return Promise.resolve({ ok: 1 });
 };
 
+/* 无待应用更改时点「保存并应用」：照 OpenWrt 原生 luci-base 的行为弹带遮罩提示。
+ * 原生 ui.js 里 checked apply 收到 204 时走 displayStatus('notice', 'There are no
+ * changes to apply')，约 L.env.apply_display 秒后自动关闭。这里复用同一套，
+ * 文案与外观和别的 LuCI 页面一致（中文包→「没有待应用的更改」）。 */
+APPLY.noChangeNotice = function (ui) {
+	var seconds = 1.5;
+	try {
+		if (window.L && L.env && Number(L.env.apply_display) > 0)
+			seconds = Number(L.env.apply_display);
+	} catch (e) {}
+	/* 优先复用原生 displayStatus —— 它的遮罩与自动关闭行为和别的页面完全相同 */
+	try {
+		if (ui && ui.changes && typeof ui.changes.displayStatus === 'function') {
+			ui.changes.displayStatus('notice', E('p', {}, _('There are no changes to apply')));
+			window.setTimeout(function () {
+				try { ui.changes.displayStatus(false); } catch (e) {}
+			}, seconds * 1000);
+			return;
+		}
+	} catch (e) {}
+	/* 回退：个别 LuCI 版本没暴露 displayStatus 时，用 showModal 自己弹一个 */
+	try {
+		if (ui && typeof ui.showModal === 'function') {
+			ui.showModal('', E('p', {}, _('There are no changes to apply')));
+			window.setTimeout(function () {
+				try { ui.hideModal(); } catch (e) {}
+			}, seconds * 1000);
+		}
+	} catch (e) {}
+};
+
 /* uci-applied（原生 commit + confirm 成功）之后的唯一收尾：
  * 补发 post_apply（秒回）。重活在后台 worker，页面刷新不影响它；
  * worker 完成后的 openNDS 状态由概览页自己的轮询如实展示。 */
@@ -649,9 +680,11 @@ var CPD = L.Class.extend({
 				if (!(ui && ui.changes && typeof ui.changes.apply === 'function'))
 					throw { error: _('当前 LuCI 版本不支持原生应用流程') };
 				/* 没有增量就不走应用：避免"点一下保存并应用把 openNDS 重启一遍"。
-				 * 静默跳过——这类"没有可做的操作"提示一律不弹横幅。 */
-				if (changeCount(ui) === 0)
+				 * 照 OpenWrt 原生行为弹带遮罩提示「没有待应用的更改」，约 1.5 秒自动关。 */
+				if (changeCount(ui) === 0) {
+					APPLY.noChangeNotice(ui);
 					return { ok: 1, nochange: 1 };
+				}
 				return APPLY.start(ui);
 			});
 		}, function (e) {
