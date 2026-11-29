@@ -197,6 +197,8 @@ return view.extend({
 			sortKey: null, sortDir: 1
 		};
 		var locked = false, pollTimer = null, runPollTimer = null, modalOpen = 0;
+		/* 概览数据轮询间隔（秒）：0=关闭。独立于运行开关，持久化在插件文件。 */
+		var pollInterval = 5, pollSelect = null;
 		/* 启停失败横幅：必须在状态后来改正时撤掉，不能常驻到下次刷新。 */
 		var runNotice = null, lastRunWant = '';
 		var savedBodyOverflow = '';
@@ -432,9 +434,17 @@ return view.extend({
 			});
 		}
 
-		pollTimer = window.setInterval(function () {
-			if (!locked && !modalOpen) refresh();
-		}, 5000);
+		/* 轮询定时器：间隔由运行状态卡片的「轮询」下拉框控制（0=关闭）。
+		 * 关闭时页面不自动刷新，只在手动刷新/进入页面时拉一次数据。 */
+		function startPollTimer() {
+			if (pollTimer) { window.clearInterval(pollTimer); pollTimer = null; }
+			if (pollInterval > 0) {
+				pollTimer = window.setInterval(function () {
+					if (!locked && !modalOpen) refresh();
+				}, pollInterval * 1000);
+			}
+		}
+		startPollTimer();
 
 		/* ---------- 运行状态 ---------- */
 		var statusDot = E('span', { 'class': 'ovd-dot', 'aria-hidden': 'true' });
@@ -447,6 +457,32 @@ return view.extend({
 		var restartBtn = E('button', {
 			'class': 'ovd-mini-btn', 'type': 'button', 'click': handleRestart
 		}, _('重启'));
+
+		/* 轮询下拉框：关闭 / 2秒 / 5秒 / 10秒，和重启按钮同一水平。
+		 * 独立于运行开关：关掉后页面不再自动刷新，只有手动刷新才拉一次。 */
+		pollSelect = E('select', {
+			'class': 'ovd-mini-btn', 'type': 'button',
+			'aria-label': _('数据轮询间隔'),
+			'title': _('关闭后页面不再自动刷新数据'),
+			'style': 'height:24px;padding:0 4px;cursor:pointer',
+			'change': function () {
+				var v = parseInt(pollSelect.value, 10);
+				if (isNaN(v) || [0, 2, 5, 10].indexOf(v) < 0) v = 5;
+				pollInterval = v;
+				startPollTimer();
+				CPD.api('poll', 'set', [String(v)]).catch(function (e) {
+					CPD.notify(CPD.errText(e, _('保存轮询设置失败')), 'err');
+				});
+			}
+		}, [
+			E('option', { value: '0' }, _('关闭')),
+			E('option', { value: '2' }, _('2秒')),
+			E('option', { value: '5' }, _('5秒')),
+			E('option', { value: '10' }, _('10秒'))
+		]);
+		var pollWrap = E('span', {
+			'style': 'display:inline-flex;align-items:center;gap:5px;margin-left:8px'
+		}, [E('span', { 'style': 'font-size:11px;color:#657585' }, _('轮询')), pollSelect]);
 
 		/* 服务 = 开机自启：只读后端 /etc/init.d/opennds enabled 的返回码，
 		 * 与「此刻跑不跑」「配置 enabled」都独立。 */
@@ -1821,7 +1857,7 @@ return view.extend({
 						E('div', { 'class': 'ovd-ctrl-title' }, [statusDot, statusText]),
 						runSwitch
 					]),
-					E('div', { 'class': 'ovd-ctrl-op' }, restartBtn)
+					E('div', { 'class': 'ovd-ctrl-op' }, [restartBtn, pollWrap])
 				]),
 				/* 2 休眠：auto_run */
 				E('div', { 'class': 'ovd-ctrl' }, [
@@ -1906,6 +1942,15 @@ return view.extend({
 					CPD.notify(_('有 %s 台设备未能解除认证，请稍后重试').format(dp[0]), 'err');
 			}
 		} catch (e) {}
+		/* 读持久化在插件里的轮询间隔，回填下拉框并重设定时器 */
+		CPD.api('poll', 'get').then(function (j) {
+			if (!j || !j.ok) return;
+			var v = parseInt(j.interval, 10);
+			if (isNaN(v) || [0, 2, 5, 10].indexOf(v) < 0) v = 5;
+			pollInterval = v;
+			if (pollSelect) pollSelect.value = String(v);
+			startPollTimer();
+		}).catch(function () {});
 		refresh();
 		/* 刷新前点过运行开关、后台还在收尾：接着读 run_state，别把黄灯丢掉，
 		 * 也别按 pidof 提前画成「运行」。 */

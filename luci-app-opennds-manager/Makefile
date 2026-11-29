@@ -30,6 +30,9 @@ define Package/$(PKG_NAME)/postinst
 	mkdir -p /usr/lib/opennds/cpd/global
 	mkdir -p /usr/lib/opennds/cpd/default/wireless /usr/lib/opennds/cpd/default/wired
 	mkdir -p /usr/lib/opennds/cpd/default/blacklist
+	mkdir -p /usr/lib/opennds/cpd/restore
+	# 概览页轮询间隔：首次安装给默认值 5 秒；已存在则不覆盖（升级保留用户设置）
+	[ -f /usr/lib/opennds/poll.conf ] || printf '5\n' >/usr/lib/opennds/poll.conf 2>/dev/null
 	rm -f /tmp/luci-indexcache
 	rm -rf /tmp/luci-modulecache
 }
@@ -38,6 +41,12 @@ endef
 
 define Package/$(PKG_NAME)/prerm
 #!/bin/sh
+# 卸载本 LuCI 插件时清掉它自己产生的数据：恢复门户网页 + 轮询间隔设置。
+# 都不在 conffiles 里，卸载即消失；重装回到默认，不沿用旧设置。
+[ -n "$${IPKG_INSTROOT}" ] || {
+	rm -rf /usr/lib/opennds/cpd/restore
+	rm -f /usr/lib/opennds/poll.conf
+}
 exit 0
 endef
 

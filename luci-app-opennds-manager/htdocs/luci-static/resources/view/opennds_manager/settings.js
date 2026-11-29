@@ -105,12 +105,13 @@ return view.extend({
 			fupEnabled: false,
 			fupCommitted: false,
 			flowEnabled: false,
+			restorePortal: { configured: false, name: '', kind: '', path: '' },
 			snapshot: null
 		};
 		var body = E('div', { 'class': 'cpd-page' }, [
 			E('style', {}, CSS)
 		]);
-		var portalBox, fupBox, ifaceBox, switchBtn, switchLabel, fupOffHint;
+		var portalBox, fupBox, ifaceBox, switchBtn, switchLabel, fupOffHint, restoreUploaded;
 		var basicPanel, advancedPanel, modeBtns = {};
 		var quotaBox, quotaHint, quotaInputs = {};
 
@@ -307,6 +308,38 @@ return view.extend({
 			});
 			sec2.appendChild(fupBox);
 			advancedPanel.appendChild(sec2);
+
+			/* 恢复门户：漏恢复客户端重连放行时展示的自定义网页 */
+			var rsec = CPD.section(_('恢复门户'), 'Restore Portal');
+			rsec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' },
+				_('为已在认证有效期、但服务重启后漏恢复的客户端提供直接认证。放行由插件自动完成；' +
+					'这里上传的网页只作为放行时展示的界面。支持上传网页文件，或包含 theme.html 主文件的文件夹，' +
+					'两者互为覆盖，后者总会覆盖前者。')));
+			restoreUploaded = E('div', {
+				'style': 'color:#2e9468;font-size:13px;font-weight:600;text-align:left;margin:12px 0 2px'
+			}, '');
+			rsec.appendChild(restoreUploaded);
+			var rtools = E('div', {
+				'style': 'display:flex;gap:10px;flex-wrap:wrap;margin-top:6px'
+			}, [
+				E('button', { 'class': 'cbi-button', 'click': rpPickFile }, _('上传门户')),
+				E('button', { 'class': 'cbi-button', 'click': rpPickFolder }, _('上传门户文件夹')),
+				E('button', {
+					'class': 'cbi-button cbi-button-negative',
+					'click': askRestoreClean
+				}, _('清理'))
+			]);
+			rsec.appendChild(rtools);
+			rsec.appendChild(E('div', { 'style': 'margin-top:10px' }, [
+				E('input', {
+					'type': 'file', 'accept': '.html,.htm,.mhtml,.mht,.xhtml,.xht',
+					'id': 'cpd-restore-file', 'style': 'display:none'
+				}),
+				E('input', {
+					'type': 'file', 'webkitdirectory': '', 'id': 'cpd-restore-dir', 'style': 'display:none'
+				})
+			]));
+			advancedPanel.appendChild(rsec);
 
 			/* 网络接口 */
 			var sec3 = CPD.section(_('网络接口'), 'Network Interface');
@@ -542,6 +575,148 @@ return view.extend({
 					CPD.notify(j.removed === 1
 						? _('已清理 %s，当前类型已切回默认门户').format(name)
 						: _('%s 已不存在，列表已刷新').format(name), 'ok');
+					refresh();
+				}).catch(function (e) {
+					CPD.notify(CPD.errText(e, _('清理失败')), 'err');
+				});
+			});
+		}
+
+		/* ---------- 恢复门户 ---------- */
+		function renderRestore() {
+			if (!restoreUploaded) return;
+			restoreUploaded.textContent = state.restorePortal.configured ? _('已配置') : '';
+		}
+		function rpExtOk(name) {
+			return /\.(html|htm|mhtml|mht|xhtml|xht)$/i.test(name || '');
+		}
+		function rpPickFile() {
+			var input = document.getElementById('cpd-restore-file');
+			input.value = '';
+			input.onchange = function () {
+				var f = input.files && input.files[0];
+				if (!f) return;
+				var name = f.name || '';
+				if (!rpExtOk(name)) {
+					CPD.toast(_('只接受网页文件（.html/.htm/.mhtml/.mht/.xhtml/.xht）或含 theme.html 的文件夹'), 'warn');
+					return;
+				}
+				if (nameBytes(name) > 31) {
+					CPD.toast(name + '：' + _('文件名过长（最多 31 个字符）'), 'warn');
+					return;
+				}
+				if (!fileNameOk(name)) {
+					CPD.toast(name + '：' + _('文件名含非法字符，无法上传'), 'warn');
+					return;
+				}
+				readText(f).then(function (text) {
+					return rpUpload(name, text);
+				}, function (e) {
+					CPD.toast(CPD.errText(e, _('上传失败')), 'err');
+				});
+			};
+			input.click();
+		}
+		function rpPickFolder() {
+			var input = document.getElementById('cpd-restore-dir');
+			input.value = '';
+			input.onchange = function () {
+				var files = Array.prototype.slice.call(input.files || []);
+				if (!files.length) return;
+				var rels = [], folderName = '', hasEntry = false, bad = null;
+				files.forEach(function (f) {
+					var rp = f.webkitRelativePath || f.name || '';
+					var segs = rp.split('/');
+					if (!folderName) folderName = segs[0] || '';
+					var sub = segs.slice(1).join('/');
+					if (!sub) return;
+					rels.push({ f: f, sub: sub });
+					var base = segs[segs.length - 1];
+					if (/^theme\.(html|htm|mhtml|mht|xhtml|xht)$/i.test(base)) hasEntry = true;
+					if (/[\x00-\x1f]/.test(sub) || sub.split('/').indexOf('..') >= 0) bad = sub;
+				});
+				if (!folderName || bad !== null) {
+					CPD.toast((bad || folderName) + '：' + _('文件名含非法字符，无法上传'), 'warn');
+					return;
+				}
+				if (!hasEntry) {
+					CPD.toast(_('文件夹里必须有 theme.html（或 theme.htm/.mhtml/.mht/.xhtml/.xht）主文件'), 'warn');
+					return;
+				}
+				if (nameBytes(folderName) > 31) {
+					CPD.toast(folderName + '：' + _('文件名过长（最多 31 个字符）'), 'warn');
+					return;
+				}
+				if (!fileNameOk(folderName)) {
+					CPD.toast(folderName + '：' + _('文件名含非法字符，无法上传'), 'warn');
+					return;
+				}
+				var id = genId();
+				var dirs = [];
+				rels.forEach(function (r) {
+					var segs = r.sub.split('/');
+					segs.pop();
+					for (var i = 1; i <= segs.length; i++) {
+						var d = segs.slice(0, i).join('/');
+						if (dirs.indexOf(d) < 0) dirs.push(d);
+					}
+				});
+				dirs.sort(function (a, b) {
+					return a.split('/').length - b.split('/').length;
+				});
+				var chain = CPD.api('restoreportal', 'upload_begin', [id]).then(function (j) {
+					if (!j.ok) throw { error: j.error || 'upload_begin 失败' };
+				});
+				dirs.forEach(function (d) {
+					chain = chain.then(function () {
+						return CPD.api('restoreportal', 'upload_mkdir', [id, folderName, d])
+							.then(function (j) {
+								if (!j || !j.ok) throw { error: (j && j.error) || _('创建上传目录失败') };
+							});
+					});
+				});
+				rels.forEach(function (r) {
+					chain = chain.then(function () {
+						return readText(r.f).then(function (text) {
+							return fs.write('/tmp/zone_up/' + id + '/' + folderName + '/' + r.sub, text);
+						});
+					});
+				});
+				chain.then(function () {
+					return CPD.api('restoreportal', 'upload_store', [id, 'dir', folderName]);
+				}).then(function (j) {
+					if (!j.ok) throw { error: j.error || '上传失败' };
+					CPD.notify(_('已上传恢复门户文件夹 %s').format(folderName), 'ok');
+					refresh();
+				}).catch(function (e) {
+					CPD.notify(CPD.errText(e, _('上传失败')), 'err');
+				});
+			};
+			input.click();
+		}
+		function rpUpload(name, content) {
+			var id = genId();
+			CPD.api('restoreportal', 'upload_begin', [id]).then(function (j) {
+				if (!j.ok) throw { error: j.error || 'upload_begin 失败' };
+				return fs.write('/tmp/zone_up/' + id + '/' + name, content);
+			}).then(function () {
+				return CPD.api('restoreportal', 'upload_store', [id, 'file', name]);
+			}).then(function (j) {
+				if (!j.ok) throw { error: j.error || '上传失败' };
+				CPD.notify(_('已上传恢复门户 %s').format(name), 'ok');
+				refresh();
+			}).catch(function (e) {
+				CPD.notify(CPD.errText(e, _('上传失败')), 'err');
+			});
+		}
+		function askRestoreClean() {
+			CPD.confirm(null, _('确认清理？'), _('清理'), true, function () {
+				CPD.api('restoreportal', 'clean').then(function (j) {
+					if (!j || !j.ok) {
+						CPD.notify((j && j.error) || _('清理失败'), 'err');
+						return;
+					}
+					CPD.notify(_('已清理恢复门户'), 'ok');
 					refresh();
 				}).catch(function (e) {
 					CPD.notify(CPD.errText(e, _('清理失败')), 'err');
@@ -821,6 +996,11 @@ return view.extend({
 				/* 配额解锁的唯一依据：后端读磁盘的已提交值 */
 				state.fupCommitted = (j.fupCommitted === 1 || j.fupCommitted === true);
 				state.flowEnabled = (j.flowEnabled === 1 || j.flowEnabled === true);
+				var rp = j.restorePortal || {};
+				state.restorePortal = {
+					configured: (rp.configured === 1 || rp.configured === true),
+					name: rp.name || '', kind: rp.kind || '', path: rp.path || ''
+				};
 				var c = j.client || {};
 				ALL_NUM_FIELDS.forEach(function (fd) {
 					/* 配置没有这个键或是空的：留空，由 openNDS 用官方默认。 */
@@ -836,6 +1016,7 @@ return view.extend({
 				renderQuota();
 				renderFlow(state._flowBtn, state._flowLabel);
 				renderPortalTabs();
+				renderRestore();
 				renderFupSwitch();
 				renderIfaces();
 				renderMode();

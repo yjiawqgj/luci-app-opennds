@@ -1,7 +1,7 @@
 #!/bin/sh
 # Network Zone Detection - ThemeSpec dispatcher for openNDS (login mode 3)
 # Installed at: /usr/lib/opennds/theme_zone_detect.sh
-# CPD-VERSION: r10 (2026-11-28) —— 在路由器上执行
+# CPD-VERSION: r11 (2026-11-29) —— 在路由器上执行
 #   grep CPD-VERSION /usr/lib/opennds/theme_zone_detect.sh
 # 可核对装的是不是本版本（排查"脚本没更新"用）。
 #
@@ -140,10 +140,37 @@ cpd_auto_restore() {
 
 	do_ndsctl auth "$clientmac" "$mins"
 	[ "$ndsstatus" = "authenticated" ] || return 0
-	zone_debug "auto-restored $clientmac (${mins} min left), skip portal"
-	# 输出一个极简成功页，CPD 检测到已联网会自动关闭浏览器，用户无感
-	echo '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>OK</body></html>'
+	zone_debug "auto-restored $clientmac (${mins} min left), show restore portal"
+	# 放行在前、展示在后：先 ndsctl auth 放行，再展示恢复门户网页。
+	# 门户文件由设置页上传（纯网页，用户不必写放行代码）；没上传则用极简 OK 页兜底。
+	cpd_show_restore_portal
 	exit 0
+}
+
+# 展示恢复门户网页：cpd/restore/ 下要么一个网页单文件，要么一个含 theme.* 的文件夹。
+# 两处查找口径与 api.sh 的 rp_entry 一致。读不到任何门户就输出极简 OK 页。
+cpd_show_restore_portal() {
+	local rdir="$CPD_ROOT/restore" f t
+	[ -d "$rdir" ] || { cpd_ok_page; return 0; }
+	for f in "$rdir"/*; do
+		[ -e "$f" ] || continue
+		if [ -f "$f" ]; then
+			case "$(printf '%s' "${f##*/}" | tr 'A-Z' 'a-z')" in
+				*.html | *.htm | *.mhtml | *.mht | *.xhtml | *.xht) cat "$f"; return 0 ;;
+			esac
+		fi
+		if [ -d "$f" ]; then
+			for t in "$f"/theme.html "$f"/theme.htm "$f"/theme.mhtml \
+				"$f"/theme.mht "$f"/theme.xhtml "$f"/theme.xht; do
+				[ -f "$t" ] && { cat "$t"; return 0; }
+			done
+		fi
+	done
+	cpd_ok_page
+}
+
+cpd_ok_page() {
+	echo '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>OK</body></html>'
 }
 
 # 算 openNDS 落盘日志目录（与 api.sh 的 authlog_dir 同口径）

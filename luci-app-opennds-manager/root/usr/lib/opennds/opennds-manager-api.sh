@@ -2274,6 +2274,20 @@ CPD_ROOT="${CPD_ROOT:-/usr/lib/opennds/cpd}"
 ZONE_MARKERS="${ZONE_MARKERS:-/usr/lib/opennds/zone_markers}"
 ZONE_UP="${ZONE_UP:-/tmp/zone_up}"
 
+# 恢复门户（r10 漏恢复放行时展示的自定义网页）与概览页轮询间隔
+# 两者都随插件安装：卸载 LuCI 插件时这些文件被 opkg 删除，重装回到默认。
+RESTORE_ROOT="${RESTORE_ROOT:-$CPD_ROOT/restore}"
+POLL_CONF="${POLL_CONF:-/usr/lib/opennds/poll.conf}"
+POLL_DEFAULT=5
+
+# 网页文件后缀白名单（手机/电脑浏览器可直接打开的静态网页）
+web_page_ok() { # $1=文件名 → 0=是网页
+	case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+		*.html | *.htm | *.mhtml | *.mht | *.xhtml | *.xht) return 0 ;;
+	esac
+	return 1
+}
+
 name_bytes() { # 字节数（长度一律按字节计）
 	printf '%s' "$1" | wc -c | tr -d ' '
 }
@@ -5444,6 +5458,14 @@ EOF2
 	done <<EOF2
 $ordered
 EOF2
+	# 恢复门户是否已上传（放行代码在插件，这里只反映展示页配置状态）
+	local rp_entry='' rp_name='' rp_kind='' rp_conf=false rp_parent rp_base
+	rp_entry=$(rp_entry) || rp_entry=''
+	if [ -n "$rp_entry" ]; then
+		rp_conf=true
+		rp_parent="${rp_entry%/*}"; rp_base="${rp_entry##*/}"
+		if [ "$rp_parent" = "$RESTORE_ROOT" ]; then rp_name="${rp_base%.*}"; else rp_name="${rp_parent##*/}"; rp_kind=dir; fi
+	fi
 	local fup_en fup_com
 	fup_en=$(fup_enabled_val)
 	# 供基础页流量配额解锁判定：只读磁盘，暂存里的开关不算数
@@ -5460,9 +5482,10 @@ EOF2
 	local flow_en
 	flow_en=$(uci_val 'opennds.@opennds[0].flow_offloading_enable' '0')
 	case "$flow_en" in 1) ;; *) flow_en=0 ;; esac
-	printf '{"ok":1,"enabled":%s,"portals":{%s},"fupEnabled":%s,"fupCommitted":%s,"fup":{"upAction":"%s","upRate":%s,"downAction":"%s","downRate":%s},"client":{%s},"flowEnabled":%s,"iface":"%s","device":"%s","ifaces":[%s]}\n' \
+	printf '{"ok":1,"enabled":%s,"portals":{%s},"fupEnabled":%s,"fupCommitted":%s,"fup":{"upAction":"%s","upRate":%s,"downAction":"%s","downRate":%s},"client":{%s},"flowEnabled":%s,"restorePortal":{"configured":%s,"name":"%s","kind":"%s","path":"%s"},"iface":"%s","device":"%s","ifaces":[%s]}\n' \
 		"$(nds_enabled)" "$pj" "$fup_en" "$fup_com" "$upa" "$upr" "$dwa" "$dwr" \
-		"$clj" "$flow_en" "$(json_escape "$ifc")" "$(json_escape "$dev")" "$ij"
+		"$clj" "$flow_en" "$rp_conf" "$(json_escape "$rp_name")" "$rp_kind" "$(json_escape "$rp_entry")" \
+		"$(json_escape "$ifc")" "$(json_escape "$dev")" "$ij"
 }
 
 st_upload_mkdir() { # $1=tab $2=id $3=文件夹原名 [$4=相对子路径（建嵌套目录用）]
@@ -5620,6 +5643,140 @@ st_clean_default() { # $1=tab $2=门户名（保留原名的那个文件/文件�
 		uci commit zone_detect 2>/dev/null
 	fi
 	printf '{"ok":1,"removed":%s}\n' "$removed"
+}
+
+# ============================================================
+# 恢复门户（r10 漏恢复放行后展示的自定义网页）
+# cpd/restore/ 下要么一个网页单文件，要么一个含 theme.* 的文件夹，二者互斥覆盖。
+# 放行代码在插件（主题脚本 cpd_auto_restore），门户文件只负责展示，
+# 用户上传纯网页即可，不必自己写任何放行脚本。
+# ============================================================
+
+rp_entry() { # 找恢复门户的入口文件路径；找不到返回 1（不输出）
+	[ -d "$RESTORE_ROOT" ] || return 1
+	local f t
+	for f in "$RESTORE_ROOT"/*; do
+		[ -e "$f" ] || continue
+		if [ -f "$f" ]; then
+			web_page_ok "${f##*/}" || continue
+			printf '%s' "$f"
+			return 0
+		fi
+		if [ -d "$f" ]; then
+			for t in "$f"/theme.html "$f"/theme.htm "$f"/theme.mhtml \
+				"$f"/theme.mht "$f"/theme.xhtml "$f"/theme.xht; do
+				[ -f "$t" ] && { printf '%s' "$t"; return 0; }
+			done
+		fi
+	done
+	return 1
+}
+
+rp_status() {
+	local entry='' name='' kind='' parent base
+	entry=$(rp_entry) || entry=''
+	if [ -n "$entry" ]; then
+		parent="${entry%/*}"
+		base="${entry##*/}"
+		if [ "$parent" = "$RESTORE_ROOT" ]; then
+			name="${base%.*}"
+		else
+			name="${parent##*/}"
+			kind='dir'
+		fi
+	fi
+	printf '{"ok":1,"configured":%s,"name":"%s","kind":"%s","path":"%s"}\n' \
+		"$([ -n "$entry" ] && printf true || printf false)" \
+		"$(json_escape "$name")" "$kind" "$(json_escape "$entry")"
+}
+
+rp_upload_mkdir() { # $1=id $2=文件夹原名 [$3=相对子路径]
+	local id="$1" name="$2" sub="${3:-}"
+	case "$id" in '' | *[!A-Za-z0-9]*) out_err '上传 id 非法' ;; esac
+	[ "$(name_bytes "$name")" -le 31 ] 2>/dev/null || out_err '文件名过长（最多 31 个字符）'
+	name_ok "$name" 31 || out_err '文件名含非法字符，无法上传'
+	if [ -n "$sub" ]; then
+		case "$sub" in /* | *//*) out_err '子路径非法' ;; esac
+		local seg oldifs="$IFS"
+		IFS='/'
+		for seg in $sub; do
+			[ -n "$seg" ] || continue
+			name_ok "$seg" 31 || out_err '子路径含非法名称'
+		done
+		IFS="$oldifs"
+	fi
+	[ -d "$ZONE_UP/$id" ] || out_err '上传会话不存在或已过期，请重新上传'
+	mkdir -p "$ZONE_UP/$id/$name${sub:+/$sub}" 2>/dev/null || out_err '无法创建上传临时文件夹'
+	printf '{"ok":1}\n'
+}
+
+rp_upload_store() { # $1=id $2=kind(file|dir) $3=原名
+	local id="$1" kind="$2" name="$3"
+	case "$id" in '' | *[!A-Za-z0-9]*) out_err '上传 id 非法' ;; esac
+	case "$kind" in file | dir) ;; *) out_err 'kind 必须是 file 或 dir' ;; esac
+	[ "$(name_bytes "$name")" -le 31 ] 2>/dev/null || out_err '文件名过长（最多 31 个字符）'
+	name_ok "$name" 31 || out_err '文件名含非法字符，无法上传'
+	local tmp="$ZONE_UP/$id/$name"
+	if [ "$kind" = 'file' ]; then
+		web_page_ok "$name" || out_err '只接受网页文件（.html/.htm/.mhtml/.mht/.xhtml/.xht）'
+		[ -f "$tmp" ] || out_err '上传会话不存在或已过期，请重新上传'
+	else
+		[ -d "$tmp" ] || out_err '上传会话不存在或已过期，请重新上传'
+		local t found=0
+		for t in "$tmp"/theme.html "$tmp"/theme.htm "$tmp"/theme.mhtml \
+			"$tmp"/theme.mht "$tmp"/theme.xhtml "$tmp"/theme.xht; do
+			[ -f "$t" ] && found=1
+		done
+		[ "$found" = 1 ] || out_err '文件夹里必须有 theme.html（或 theme.htm/.mhtml/.mht/.xhtml/.xht）主文件'
+	fi
+	acquire_lock
+	mkdir -p "$RESTORE_ROOT" 2>/dev/null || out_err '无法创建恢复门户目录'
+	# 互斥覆盖：清掉旧的（整个 restore 目录内容）
+	local f
+	for f in "$RESTORE_ROOT"/*; do
+		[ -e "$f" ] && rm -rf "$f" 2>/dev/null
+	done
+	if [ "$kind" = 'file' ]; then
+		cp "$tmp" "$RESTORE_ROOT/$name.tmp" 2>/dev/null || out_err '写入门户文件失败'
+		mv "$RESTORE_ROOT/$name.tmp" "$RESTORE_ROOT/$name" 2>/dev/null || {
+			rm -f "$RESTORE_ROOT/$name.tmp" 2>/dev/null
+			out_err '替换门户文件失败'
+		}
+		chmod 644 "$RESTORE_ROOT/$name" 2>/dev/null
+	else
+		mv "$tmp" "$RESTORE_ROOT/$name" 2>/dev/null || out_err '门户文件夹入库失败'
+		chmod -R a+rX "$RESTORE_ROOT/$name" 2>/dev/null
+	fi
+	case "$ZONE_UP/$id" in "$ZONE_UP"/*) rm -rf "$ZONE_UP/$id" 2>/dev/null ;; esac
+	local ep
+	ep=$(rp_entry) || ep=''
+	printf '{"ok":1,"name":"%s","kind":"%s","path":"%s"}\n' \
+		"$(json_escape "$name")" "$kind" "$(json_escape "$ep")"
+}
+
+rp_clean() {
+	local f removed=0
+	[ -d "$RESTORE_ROOT" ] || { printf '{"ok":1,"removed":0}\n'; return 0; }
+	for f in "$RESTORE_ROOT"/*; do
+		[ -e "$f" ] || continue
+		rm -rf "$f" 2>/dev/null
+		[ -e "$f" ] || removed=1
+	done
+	printf '{"ok":1,"removed":%s}\n' "$removed"
+}
+
+# 概览页轮询间隔：0=关闭，2/5/10=秒数。存 poll.conf（随插件安装，卸载即删）。
+poll_get() {
+	local v=''
+	[ -f "$POLL_CONF" ] && v=$(head -n 1 "$POLL_CONF" 2>/dev/null | tr -d ' \t\r\n')
+	case "$v" in 0 | 2 | 5 | 10) ;; *) v=$POLL_DEFAULT ;; esac
+	printf '{"ok":1,"interval":%s}\n' "$v"
+}
+
+poll_set() { # $1=秒数
+	case "$1" in 0 | 2 | 5 | 10) ;; *) out_err '轮询间隔只能是 关闭/2/5/10 秒' ;; esac
+	printf '%s\n' "$1" >"$POLL_CONF" 2>/dev/null || out_err '保存轮询设置失败'
+	printf '{"ok":1,"interval":%s}\n' "$1"
 }
 
 st_rate_val() { # $1=动作 $2=速率 $3=结果变量名（直接调用，out_err 退出才有效）
@@ -6568,6 +6725,29 @@ case "$PAGE" in
 			clean_default) st_clean_default "$1" "$2" ;;
 			apply) st_apply "$@" ;;
 			*) out_err "settings：未知子命令 $SUB" ;;
+		esac
+		;;
+	restoreportal)
+		[ $# -ge 2 ] || out_err 'restoreportal：缺少子命令'
+		SUB="$2"
+		shift 2
+		case "$SUB" in
+			status) rp_status ;;
+			upload_begin) z_upload_begin "$1" ;;
+			upload_mkdir) rp_upload_mkdir "$1" "$2" "$3" ;;
+			upload_store) rp_upload_store "$1" "$2" "$3" ;;
+			clean) rp_clean ;;
+			*) out_err "restoreportal：未知子命令 $SUB" ;;
+		esac
+		;;
+	poll)
+		[ $# -ge 2 ] || out_err 'poll：缺少子命令'
+		SUB="$2"
+		shift 2
+		case "$SUB" in
+			get) poll_get ;;
+			set) poll_set "$1" ;;
+			*) out_err "poll：未知子命令 $SUB" ;;
 		esac
 		;;
 	sys)
