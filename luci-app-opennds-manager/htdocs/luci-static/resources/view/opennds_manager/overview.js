@@ -50,6 +50,9 @@ var CSS = '\
 .refresh-label{font-size:11px;color:#657585}\
 .ovd-poll-sel{font-family:inherit;font-size:11px;color:#222a31;background:#fff;border:1px solid #d7dde3;border-radius:4px;height:24px;padding:0 2px;cursor:pointer;max-width:62px}\
 .ovd-poll-sel:focus{outline:none;border-color:#8fb8d8}\
+/* 卡片说明：四张卡片同一水平线；刷新那条右对齐，其余三条左对齐 */\
+.ovd-ctrl-hint{font-size:12px;color:#9aa6b2;line-height:1.6;margin-top:6px;text-align:right}\
+.ovd-ctrl-hint.left{text-align:left}\
 .ovd-stat-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:10px;margin-top:14px}\
 .ovd-stat{font-family:inherit;text-align:left;background:#fff;border:1px solid #d7dde3;border-radius:8px;padding:14px 15px;cursor:pointer;min-width:0;color:#222a31}\
 .ovd-stat:hover{border-color:#b9c6d1;background:#fafbfc}\
@@ -295,9 +298,9 @@ return view.extend({
 			renderStatus();
 		}
 
-		/* 三张「配置类」卡片（休眠/启用/服务）的状态缓存。
+		/* 三张「配置类」卡片（接管/进程/服务）的状态缓存。
 		 * 重启按钮和页面刷新都会重绘整页；刷新后首屏若按默认 false 渲染，
-		 * 那三张卡会先闪成「已休眠/未启用/已关闭」，约两秒后数据回来才恢复。
+		 * 那三张卡会先闪成「未接管/禁止/已关闭」，约两秒后数据回来才恢复。
 		 * 用户口径是「点哪个开关，其余三个都要保持自己的状态」，所以这里
 		 * 把三卡状态写进 sessionStorage，刷新后立即用缓存值画，等真实数据
 		 * 回来再校正；首次打开没有缓存时才显示「读取中…」。 */
@@ -509,11 +512,11 @@ return view.extend({
 			bootText.textContent = on ? _('已开启') : _('已关闭');
 		}
 
-		/* 休眠 = openNDS 11.2.0 的 auto_run：开=已唤醒，关=已休眠。
-		 * 配置缺键按官方默认 0（休眠），不再当成已唤醒。 */
+		/* 接管 = openNDS 11.2.0 的 auto_run：开=已接管，关=未接管。
+		 * 配置缺键按官方默认 0（未接管），不再当成已接管。 */
 		var autorunSwitch = E('button', {
 			'class': 'ovd-switch', 'type': 'button', 'role': 'switch',
-			'aria-checked': 'false', 'aria-label': _('休眠开关'),
+			'aria-checked': 'false', 'aria-label': _('接管开关'),
 			'click': handleAutorunSwitch
 		}, E('span', { 'class': 'knob', 'aria-hidden': 'true' }));
 		var autorunText = E('span', { 'class': 'ovd-ctrl-text', 'role': 'status' }, '');
@@ -528,14 +531,14 @@ return view.extend({
 			var on = !!state.autorun;
 			autorunSwitch.setAttribute('aria-checked', on ? 'true' : 'false');
 			autorunText.className = 'ovd-ctrl-text ' + (on ? 'on' : 'off');
-			autorunText.textContent = on ? _('已唤醒') : _('已休眠');
+			autorunText.textContent = on ? _('已接管') : _('未接管');
 		}
 
-		/* 启用 = 配置里的 option enabled，不是运行状态：
+		/* 进程 = 配置里的 option enabled，不是运行状态：
 		 * 只写这个键，不停进程、不改 auto_run、不碰开机自启。 */
 		var enabledSwitch = E('button', {
 			'class': 'ovd-switch', 'type': 'button', 'role': 'switch',
-			'aria-checked': 'false', 'aria-label': _('启用开关'),
+			'aria-checked': 'false', 'aria-label': _('进程开关'),
 			'click': handleEnabledSwitch
 		}, E('span', { 'class': 'knob', 'aria-hidden': 'true' }));
 		var enabledText = E('span', { 'class': 'ovd-ctrl-text', 'role': 'status' }, '');
@@ -550,7 +553,7 @@ return view.extend({
 			var on = !!state.enabled;
 			enabledSwitch.setAttribute('aria-checked', on ? 'true' : 'false');
 			enabledText.className = 'ovd-ctrl-text ' + (on ? 'on' : 'off');
-			enabledText.textContent = on ? _('启用') : _('未启用');
+			enabledText.textContent = on ? _('允许') : _('禁止');
 		}
 
 		function renderStatus() {
@@ -1865,7 +1868,8 @@ return view.extend({
 							E('span', { 'class': 'refresh-label' }, _('刷新')),
 							pollSelect
 						])
-					])
+					]),
+					E('div', { 'class': 'ovd-ctrl-hint' }, _('建议：停止强制门户后关闭刷新可以节省系统资源。'))
 				]),
 				/* 2 接管：auto_run */
 				E('div', { 'class': 'ovd-ctrl' }, [
@@ -1874,7 +1878,8 @@ return view.extend({
 						E('div', { 'class': 'ovd-ctrl-title' }, autorunText),
 						autorunSwitch
 					]),
-					E('div', { 'class': 'ovd-ctrl-op' })
+					E('div', { 'class': 'ovd-ctrl-op' }),
+					E('div', { 'class': 'ovd-ctrl-hint left' }, _('运行强制门户系统。'))
 				]),
 				/* 3 进程：option enabled */
 				E('div', { 'class': 'ovd-ctrl' }, [
@@ -1883,7 +1888,8 @@ return view.extend({
 						E('div', { 'class': 'ovd-ctrl-title' }, enabledText),
 						enabledSwitch
 					]),
-					E('div', { 'class': 'ovd-ctrl-op' })
+					E('div', { 'class': 'ovd-ctrl-op' }),
+					E('div', { 'class': 'ovd-ctrl-hint left' }, _('允许启动强制门户进程。'))
 				]),
 				/* 4 服务：开机自启 */
 				E('div', { 'class': 'ovd-ctrl' }, [
@@ -1892,7 +1898,8 @@ return view.extend({
 						E('div', { 'class': 'ovd-ctrl-title' }, bootText),
 						bootSwitch
 					]),
-					E('div', { 'class': 'ovd-ctrl-op' })
+					E('div', { 'class': 'ovd-ctrl-op' }),
+					E('div', { 'class': 'ovd-ctrl-hint left' }, _('跟随系统启动。'))
 				])
 			])
 		]));

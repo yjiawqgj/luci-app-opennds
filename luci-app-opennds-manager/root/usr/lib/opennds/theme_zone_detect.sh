@@ -85,12 +85,15 @@ mac_upper() {
 # 场景：关 NDS 时客户端离线（如手机切到别的 WiFi），开机那一次恢复没赶上；
 #       等它重新连回来时，openNDS 会把它当新设备弹门户。这里在门户脚本阶段
 #       认出这类客户端，用官方 ndsctl auth 按剩余时长静默放行。
-# 判据（三者同时满足才放行，避免误放）：
+# 判据（只看认证日志，不依赖 ndsctl 实时状态，避免误判）：
 #   1. 账本 authlog 里该 MAC 仍在有效期内（未到期）
-#   2. binauthlog 末条是该 MAC 的 shutdown_deauth / preemptive_auth
-#      —— 即"因关机下线/曾恢复"，而非主动登出、超时、空闲踢、ndsctl 解绑
-#   3. 当前请求确实是未认证客户端（能走到门户脚本就说明未认证）
-# 命中后 ndsctl auth "$mac,$剩余分钟"，显式时长保住原到期时间。
+#   2. binauthlog 末条是该 MAC 的 shutdown_deauth / preemptive_auth / ndsctl_auth
+#      —— 即"因关机下线/曾恢复/已被放行"，而非主动登出、超时、空闲踢、解绑
+#   3. 不在黑名单
+# 判定身份只凭上面两条账本；命中即尽力 ndsctl auth "$mac,$剩余分钟" 放行，
+# 显式时长保住原到期时间，再展示恢复门户。不检查 ndsctl 返回值：若后端已
+# preemptive 放行，客户端已是 Authenticated，ndsctl auth 会回 No
+# （ndsctl_thread.c 仅 Preauthenticated 才认证），这不代表失败——设备已放行。
 # 本函数在 libopennds.sh source 后的 header 阶段运行，clientmac 已就绪，
 # 处在同一 shell，可直接用 libopennds 的 do_ndsctl（无死锁）。
 cpd_auto_restore() {
@@ -122,14 +125,15 @@ cpd_auto_restore() {
 	done <"$authlog"
 	[ -n "$exp" ] || return 0
 
-	# ② binauthlog 里该 MAC 的最后一条必须是"关机下线/恢复记录"
+	# ② binauthlog 里该 MAC 的最后一条必须是"关机下线/恢复/已放行"记录
 	#    主动登出(client_deauth)、超时(timeout_deauth)、空闲(idle_deauth)、
 	#    ndsctl 解绑(ndsctl_deauth) 一律不放行。
+	#    ndsctl_auth：之前门户脚本/管理端已放行过，同样是账本认可的续期状态。
 	lastm=''
 	[ -f "$bl" ] && lastm=$(grep -iF "$clientmac" "$bl" 2>/dev/null | tail -1 |
 		awk -F'method=' '{print $2}' | awk -F', ' '{printf "%s", $1}' | tr -d '"')
 	case "$lastm" in
-		shutdown_deauth|preemptive_auth) ;;
+		shutdown_deauth|preemptive_auth|ndsctl_auth) ;;
 		*) return 0;;
 	esac
 
@@ -138,9 +142,11 @@ cpd_auto_restore() {
 	mins=$(( (left + 59) / 60 ))
 	[ "$mins" -lt 1 ] && mins=1
 
+	# 判定已完成（只凭账本），这里尽力放行即可，不看 ndsctl 返回值：
+	# 客户端若已被后端 preemptive 放行，ndsctl auth 返回 No 是正常的，
+	# 不能再据此退回验证主题——否则就出现"能上网却显示验证主题"。
 	do_ndsctl auth "$clientmac" "$mins"
-	[ "$ndsstatus" = "authenticated" ] || return 0
-	zone_debug "auto-restored $clientmac (${mins} min left), show restore portal"
+	zone_debug "auto-restored $clientmac (${mins} min left), ndsstatus=$ndsstatus, show restore portal"
 	# 放行在前、展示在后：先 ndsctl auth 放行，再展示恢复门户网页。
 	# 门户文件由设置页上传（纯网页，用户不必写放行代码）；没上传则用极简 OK 页兜底。
 	cpd_show_restore_portal

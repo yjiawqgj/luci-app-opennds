@@ -1,6 +1,6 @@
 #!/bin/sh
 # t20：概览四开关口径（运行状态 → 休眠 → 启用 → 服务）
-#   A. auto_run 缺键按 openNDS 11.2.0 官方默认 0（页面显示已休眠）
+#   A. auto_run 缺键按 openNDS 11.2.0 官方默认 0（页面显示未接管）
 #   B. enabled_set 只写 option enabled，保留原有配置、不停进程
 #   C. 运行状态与重启只动进程，不写 enabled（前后端都查）
 #   D. 前端四张卡片顺序、标题文案与各自独立的开关链路
@@ -96,8 +96,8 @@ labels=$(grep "ovd-ctrl-name" "$V/overview.js" |
 	sed -n "s/.*_('\([^']*\)').*/\1/p" | tr '\n' ' ')
 ck "顺序=运行状态 接管 进程 服务" '运行状态 接管 进程 服务' "$labels"
 assert_has "$V/overview.js" 'bootText.textContent = on ? _('"'"'已开启'"'"') : _('"'"'已关闭'"'"')' '服务标题 已开启/已关闭'
-assert_has "$V/overview.js" 'autorunText.textContent = on ? _('"'"'已唤醒'"'"') : _('"'"'已休眠'"'"')' '休眠标题 已唤醒/已休眠'
-assert_has "$V/overview.js" 'enabledText.textContent = on ? _('"'"'启用'"'"') : _('"'"'未启用'"'"')' '启用标题 启用/未启用'
+assert_has "$V/overview.js" 'autorunText.textContent = on ? _('"'"'已接管'"'"') : _('"'"'未接管'"'"')' '接管标题 已接管/未接管'
+assert_has "$V/overview.js" 'enabledText.textContent = on ? _('"'"'允许'"'"') : _('"'"'禁止'"'"')' '进程标题 允许/禁止'
 assert_fixed "$V/overview.js" "CPD.api('overview', 'autorun_set', [want])" '休眠开关只调 autorun_set'
 assert_fixed "$V/overview.js" "CPD.api('overview', 'enabled_set', [want])" '启用开关只调 enabled_set'
 assert_fixed "$V/overview.js" "CPD.api('overview', 'boot_set', [want])" '服务开关只调 boot_set'

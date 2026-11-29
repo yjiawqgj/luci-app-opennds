@@ -49,11 +49,11 @@ mkbl() { # $1=mac $2=method
 setup_theme() {
 	ndspid=1
 	. "$TS" >/dev/null 2>&1 || exit 1
-	# 覆盖放行函数：记录调用并设置成功状态
+	# 覆盖放行函数：记录调用并模拟 ndsctl 返回状态（默认 authenticated）
 	# 真实调用形如 do_ndsctl auth "$mac" "$mins"，故 $1=auth $2=mac $3=分钟
 	do_ndsctl() {
 		echo "$1 $2 $3" >>"$AUTH_CALLS"
-		ndsstatus="authenticated"
+		ndsstatus="${MOCK_NDSSTATUS:-authenticated}"
 	}
 	zone_debug() { :; }
 }
@@ -70,6 +70,19 @@ run_ar() {
 	) 2>/dev/null
 }
 
+# 跑一次自动恢复并指定 ndsctl 返回状态：$1=clientmac $2=ndsstatus
+run_ar_status() {
+	AUTH_CALLS="$S/auth_calls"; : >"$AUTH_CALLS"
+	(
+		export PATH="$MB:$PATH" AUTH_CALLS NDSCTL_LOG="$S/ndsctl.log"
+		export MOCK_NDSSTATUS="$2"
+		setup_theme
+		clientmac="$1"
+		out=$(cpd_auto_restore)
+		case "$out" in *'<body>OK</body>'*) echo "RESTORE" ;; *) echo "PORTAL" ;; esac
+	) 2>/dev/null
+}
+
 now=$(date +%s)
 MAC_OK='aa:bb:cc:11:22:33'      # 漏恢复：关机下线、未到期（含字母，便于测大小写）
 MAC_LOGOUT='11:22:33:44:55:67'  # 主动登出
@@ -77,6 +90,7 @@ MAC_EXPIRED='11:22:33:44:55:68' # 已过期
 MAC_IDLE='11:22:33:44:55:69'    # 空闲踢
 MAC_BL='11:22:33:44:55:70'      # 黑名单
 MAC_PRE='11:22:33:44:55:71'     # 恢复记录
+MAC_NDSCTL='11:22:33:44:55:72'  # 之前已 ndsctl 放行
 
 echo "== 准备账本 =="
 : >"$AUTHLOG"; : >"$BL"
@@ -86,6 +100,7 @@ mkrow "$MAC_EXPIRED" $((now-100)); mkbl "$MAC_EXPIRED" shutdown_deauth
 mkrow "$MAC_IDLE" $((now+3600));   mkbl "$MAC_IDLE" idle_deauth
 mkrow "$MAC_BL" $((now+3600));     mkbl "$MAC_BL" shutdown_deauth
 mkrow "$MAC_PRE" $((now+7200));    mkbl "$MAC_PRE" preemptive_auth
+mkrow "$MAC_NDSCTL" $((now+3600)); mkbl "$MAC_NDSCTL" ndsctl_auth
 # 黑名单：写入 uci 桩
 mkdir -p "$MOCK_UCI_ROOT/opennds/opennds"; printf 'opennds' >"$MOCK_UCI_ROOT/opennds/opennds/.type"
 printf '%s\n' "$MAC_BL" >"$MOCK_UCI_ROOT/opennds/opennds/blockedmac"
@@ -116,5 +131,14 @@ echo "== C8 大写 MAC 输入同样命中（真机 MAC 字母大小写不定） 
 # 账本里 MAC_OK 是小写，这里用全大写输入，判据两边都小写化后应命中
 r=$(run_ar 'AA:BB:CC:11:22:33'); ck "大写MAC命中" "RESTORE" "$r"
 ck "大写MAC也调用放行" "auth AA:BB:CC:11:22:33 60" "$(cat "$S/auth_calls")"
+
+echo "== C9 之前已 ndsctl 放行（ndsctl_auth）未到期 → 放行 =="
+r=$(run_ar "$MAC_NDSCTL"); ck "ndsctl_auth记录放行" "RESTORE" "$r"
+
+echo "== C10 后端已放行：ndsctl 返回 ready/No 时仍显示恢复门户（本次修复核心） =="
+# 真机：客户端已是 Authenticated，ndsctl auth 返回 No，do_ndsctl 的 ndsstatus 停在 ready。
+# 判定只凭账本，不能再因 ndsstatus 非 authenticated 退回验证主题。
+r=$(run_ar_status "$MAC_OK" 'ready'); ck "ndsctl返回ready仍放行" "RESTORE" "$r"
+r=$(run_ar_status "$MAC_OK" 'failed'); ck "ndsctl返回failed仍放行" "RESTORE" "$r"
 
 done_report
