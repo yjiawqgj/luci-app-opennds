@@ -106,12 +106,14 @@ return view.extend({
 			fupCommitted: false,
 			flowEnabled: false,
 			restorePortal: { configured: false, name: '', kind: '', path: '' },
+			retainEnabled: 'default', retainPath: '',
 			snapshot: null
 		};
 		var body = E('div', { 'class': 'cpd-page' }, [
 			E('style', {}, CSS)
 		]);
 		var portalBox, fupBox, ifaceBox, switchBtn, switchLabel, fupOffHint, restoreUploaded;
+		var retainSelect, retainPathBox, retainPathInput;
 		var basicPanel, advancedPanel, modeBtns = {};
 		var quotaBox, quotaHint, quotaInputs = {};
 
@@ -311,10 +313,11 @@ return view.extend({
 
 			/* 恢复门户：漏恢复客户端重连放行时展示的自定义网页 */
 			var rsec = CPD.section(_('恢复门户'), 'Restore Portal');
-			rsec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' },
-				_('为已在认证有效期、但服务重启后漏恢复的客户端提供直接认证。放行由插件自动完成；' +
-					'这里上传的网页只作为放行时展示的界面。支持上传网页文件，或包含 theme.html 主文件的文件夹，' +
-					'两者互为覆盖，后者总会覆盖前者。')));
+			rsec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' }, [
+				_('为已经通过认证的客户端在门户验证系统重启后重新连接网络时提供直接认证。'),
+				E('br'),
+				_('如果需要在系统重启后依然有效，请启用下方“系统重启认证保留”并配置。')
+			]));
 			restoreUploaded = E('div', {
 				'style': 'color:#2e9468;font-size:13px;font-weight:600;text-align:left;margin:12px 0 2px'
 			}, '');
@@ -338,6 +341,43 @@ return view.extend({
 				E('input', {
 					'type': 'file', 'webkitdirectory': '', 'id': 'cpd-restore-dir', 'style': 'display:none'
 				})
+			]));
+
+			/* 系统重启认证保留：认证账本落到外接存储，路由器断电/重启后仍保留认证。
+			 * 真机写 openNDS 的 log_mountpoint；默认=内存 /tmp，开启=外接存储路径。 */
+			rsec.appendChild(E('div', {
+				'style': 'margin-top:18px;padding-top:16px;border-top:1px solid #e2e7eb'
+			}, [
+				E('div', { 'style': 'font-size:14px;font-weight:600;margin-bottom:6px' },
+					_('系统重启认证保留')),
+				E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' },
+					_('路由器意外断电、系统重启依然可以保持认证。')),
+				E('div', { 'style': 'display:flex;align-items:center;gap:12px;margin-top:10px;flex-wrap:wrap' }, [
+					E('span', { 'style': 'font-size:12px;color:#657585;min-width:56px' }, _('状态')),
+					retainSelect = E('select', {
+						'class': 'cpd-input', 'style': 'min-width:96px;height:36px;padding:0 8px',
+						'change': function () { renderRetain(); }
+					}, [
+						E('option', { value: 'default' }, _('默认')),
+						E('option', { value: 'on' }, _('开启'))
+					])
+				]),
+				retainPathBox = E('div', { 'style': 'display:none;margin-top:12px' }, [
+					E('p', { 'class': 'cpd-warnline', 'style': 'line-height:1.7;max-width:760px' },
+						_('请将认证信息保存位置选择为外接储存，例如 U 盘或其它外接 USB 设备，否则频繁的认证信息读写会损耗路由器闪存。')),
+					E('p', { 'class': 'cpd-warnline', 'style': 'line-height:1.7;max-width:760px' },
+						_('/tmp 为内存地址，不要选择 /tmp 为储存地址，选择 /tmp 为无效选择。')),
+					E('div', { 'style': 'display:flex;align-items:center;gap:12px;margin-top:10px;flex-wrap:wrap' }, [
+						E('span', { 'style': 'font-size:12px;color:#657585;min-width:56px' }, _('保存位置')),
+						retainPathInput = E('input', {
+							'type': 'text', 'class': 'cpd-input',
+							'style': 'min-width:260px;max-width:420px;height:36px;padding:0 8px',
+							'placeholder': _('/mnt/sda1'),
+							'spellcheck': 'false', 'autocomplete': 'off',
+							'input': function () { state.retainPath = retainPathInput.value; }
+						})
+					])
+				])
 			]));
 			advancedPanel.appendChild(rsec);
 
@@ -586,6 +626,15 @@ return view.extend({
 		function renderRestore() {
 			if (!restoreUploaded) return;
 			restoreUploaded.textContent = state.restorePortal.configured ? _('已配置') : '';
+		}
+
+		/* ---------- 系统重启认证保留 ---------- */
+		function renderRetain() {
+			if (!retainSelect) return;
+			retainSelect.value = state.retainEnabled;
+			var on = state.retainEnabled === 'on';
+			retainPathBox.style.display = on ? '' : 'none';
+			if (retainPathInput.value !== state.retainPath) retainPathInput.value = state.retainPath;
 		}
 		function rpExtOk(name) {
 			return /\.(html|htm|mhtml|mht|xhtml|xht)$/i.test(name || '');
@@ -890,6 +939,9 @@ return view.extend({
 			/* 公平策略关闭时清掉限速键 */
 			jobs.push(CPD.stageUci('opennds', '@opennds[0]', 'fup_upload_throttle_rate', 'opt', uv));
 			jobs.push(CPD.stageUci('opennds', '@opennds[0]', 'fup_download_throttle_rate', 'opt', dv));
+			/* 系统重启认证保留：开启写外接存储路径；默认写空串=删键=回 /tmp 内存 */
+			jobs.push(CPD.stageUci('opennds', '@opennds[0]', 'log_mountpoint', 'opt',
+				state.retainEnabled === 'on' ? String(state.retainPath).trim() : ''));
 			return Promise.all(jobs).then(function () {
 				state.snapshot = snapshot();
 			});
@@ -902,7 +954,8 @@ return view.extend({
 				client: c, device: state.device, flowEnabled: state.flowEnabled,
 				upAction: state.upAction, upRate: state.upRate,
 				downAction: state.downAction, downRate: state.downRate,
-				fupEnabled: state.fupEnabled
+				fupEnabled: state.fupEnabled,
+				retainEnabled: state.retainEnabled, retainPath: state.retainPath
 			};
 		}
 
@@ -1001,6 +1054,9 @@ return view.extend({
 					configured: (rp.configured === 1 || rp.configured === true),
 					name: rp.name || '', kind: rp.kind || '', path: rp.path || ''
 				};
+				var rt = j.retain || {};
+				state.retainEnabled = (rt.enabled === 'on') ? 'on' : 'default';
+				state.retainPath = rt.path || '';
 				var c = j.client || {};
 				ALL_NUM_FIELDS.forEach(function (fd) {
 					/* 配置没有这个键或是空的：留空，由 openNDS 用官方默认。 */
@@ -1017,6 +1073,7 @@ return view.extend({
 				renderFlow(state._flowBtn, state._flowLabel);
 				renderPortalTabs();
 				renderRestore();
+				renderRetain();
 				renderFupSwitch();
 				renderIfaces();
 				renderMode();

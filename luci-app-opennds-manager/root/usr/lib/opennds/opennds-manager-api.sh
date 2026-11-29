@@ -5482,9 +5482,18 @@ EOF2
 	local flow_en
 	flow_en=$(uci_val 'opennds.@opennds[0].flow_offloading_enable' '0')
 	case "$flow_en" in 1) ;; *) flow_en=0 ;; esac
-	printf '{"ok":1,"enabled":%s,"portals":{%s},"fupEnabled":%s,"fupCommitted":%s,"fup":{"upAction":"%s","upRate":%s,"downAction":"%s","downRate":%s},"client":{%s},"flowEnabled":%s,"restorePortal":{"configured":%s,"name":"%s","kind":"%s","path":"%s"},"iface":"%s","device":"%s","ifaces":[%s]}\n' \
+	# 系统重启认证保留：真机落在 openNDS 的 log_mountpoint（认证账本落盘目录）。
+	# 空或 /tmp = 默认（内存，路由器重启丢账本）；其它路径 = 开启（外接存储）。
+	local retain_mp retain_en='default' retain_path=''
+	retain_mp=$(uci_val 'opennds.@opennds[0].log_mountpoint' '')
+	case "$retain_mp" in
+		'' | /tmp | /tmp/*) ;;
+		*) retain_en='on'; retain_path="$retain_mp" ;;
+	esac
+	printf '{"ok":1,"enabled":%s,"portals":{%s},"fupEnabled":%s,"fupCommitted":%s,"fup":{"upAction":"%s","upRate":%s,"downAction":"%s","downRate":%s},"client":{%s},"flowEnabled":%s,"restorePortal":{"configured":%s,"name":"%s","kind":"%s","path":"%s"},"retain":{"enabled":"%s","path":"%s"},"iface":"%s","device":"%s","ifaces":[%s]}\n' \
 		"$(nds_enabled)" "$pj" "$fup_en" "$fup_com" "$upa" "$upr" "$dwa" "$dwr" \
 		"$clj" "$flow_en" "$rp_conf" "$(json_escape "$rp_name")" "$rp_kind" "$(json_escape "$rp_entry")" \
+		"$retain_en" "$(json_escape "$retain_path")" \
 		"$(json_escape "$ifc")" "$(json_escape "$dev")" "$ij"
 }
 

@@ -42,9 +42,14 @@ var CSS = '\
 .ovd-ctrl-text.run-off{color:#c94848}\
 .ovd-ctrl-text.busy{color:#c07a0c}\
 .ovd-ctrl-text.pending{color:#9aa6b2}\
-.ovd-ctrl-op{height:24px;margin-top:10px;display:flex;align-items:center}\
+.ovd-ctrl-op{height:24px;margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px}\
 .ovd-mini-btn{font-family:inherit;font-size:11px;color:#222a31;background:#fff;border:1px solid #d7dde3;border-radius:4px;height:24px;padding:0 8px;cursor:pointer}\
 .ovd-mini-btn:disabled{opacity:.45;cursor:default;background:#f7f9fa}\
+/* 刷新间隔：右侧带「刷新」文字的紧凑下拉，和左边的重启按钮两端对称 */\
+.refresh-wrap{display:inline-flex;align-items:center;gap:5px}\
+.refresh-label{font-size:11px;color:#657585}\
+.ovd-poll-sel{font-family:inherit;font-size:11px;color:#222a31;background:#fff;border:1px solid #d7dde3;border-radius:4px;height:24px;padding:0 2px;cursor:pointer;max-width:62px}\
+.ovd-poll-sel:focus{outline:none;border-color:#8fb8d8}\
 .ovd-stat-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:10px;margin-top:14px}\
 .ovd-stat{font-family:inherit;text-align:left;background:#fff;border:1px solid #d7dde3;border-radius:8px;padding:14px 15px;cursor:pointer;min-width:0;color:#222a31}\
 .ovd-stat:hover{border-color:#b9c6d1;background:#fafbfc}\
@@ -458,13 +463,13 @@ return view.extend({
 			'class': 'ovd-mini-btn', 'type': 'button', 'click': handleRestart
 		}, _('重启'));
 
-		/* 轮询下拉框：关闭 / 2秒 / 5秒 / 10秒，和重启按钮同一水平。
+		/* 刷新间隔下拉框：关闭 / 2秒 / 5秒 / 10秒，放在卡片右边，与左边的重启按钮两端对称。
+		 * 带「刷新」文字标签、紧凑样式，四列窄卡片里也放得下。
 		 * 独立于运行开关：关掉后页面不再自动刷新，只有手动刷新才拉一次。 */
 		pollSelect = E('select', {
-			'class': 'ovd-mini-btn', 'type': 'button',
-			'aria-label': _('数据轮询间隔'),
-			'title': _('关闭后页面不再自动刷新数据'),
-			'style': 'height:24px;padding:0 4px;cursor:pointer',
+			'class': 'ovd-poll-sel',
+			'aria-label': _('刷新间隔'),
+			'title': _('刷新间隔：关闭后页面不再自动刷新'),
 			'change': function () {
 				var v = parseInt(pollSelect.value, 10);
 				if (isNaN(v) || [0, 2, 5, 10].indexOf(v) < 0) v = 5;
@@ -480,9 +485,6 @@ return view.extend({
 			E('option', { value: '5' }, _('5秒')),
 			E('option', { value: '10' }, _('10秒'))
 		]);
-		var pollWrap = E('span', {
-			'style': 'display:inline-flex;align-items:center;gap:5px;margin-left:8px'
-		}, [E('span', { 'style': 'font-size:11px;color:#657585' }, _('轮询')), pollSelect]);
 
 		/* 服务 = 开机自启：只读后端 /etc/init.d/opennds enabled 的返回码，
 		 * 与「此刻跑不跑」「配置 enabled」都独立。 */
@@ -1857,7 +1859,13 @@ return view.extend({
 						E('div', { 'class': 'ovd-ctrl-title' }, [statusDot, statusText]),
 						runSwitch
 					]),
-					E('div', { 'class': 'ovd-ctrl-op' }, [restartBtn, pollWrap])
+					E('div', { 'class': 'ovd-ctrl-op' }, [
+						restartBtn,
+						E('span', { 'class': 'refresh-wrap' }, [
+							E('span', { 'class': 'refresh-label' }, _('刷新')),
+							pollSelect
+						])
+					])
 				]),
 				/* 2 休眠：auto_run */
 				E('div', { 'class': 'ovd-ctrl' }, [
