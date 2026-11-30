@@ -31,7 +31,8 @@ var CSS = '\
 .ovd-switch.busy.off{background:#d98c13;border-color:#d98c13}\
 .ovd-switch.busy.off .knob{transform:translateX(0)}\
 /* 四块控制卡片：运行状态 → 休眠 → 启用 → 服务，宽屏一行、窄屏折行 */\
-.ovd-ctrl-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:14px}\
+/* 运行卡按底部说明文字宽度定（约 1.3 份容纳 21 字一行），其余三张平分 */\
+.ovd-ctrl-grid{display:grid;grid-template-columns:minmax(0,1.3fr) repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}\
 .ovd-ctrl{background:#fff;border:1px solid #d7dde3;border-radius:8px;padding:15px 16px 14px;min-width:0}\
 .ovd-ctrl-name{font-size:12px;color:#657585;margin-bottom:10px}\
 .ovd-ctrl-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}\
@@ -45,14 +46,13 @@ var CSS = '\
 .ovd-ctrl-op{height:24px;margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px}\
 .ovd-mini-btn{font-family:inherit;font-size:11px;color:#222a31;background:#fff;border:1px solid #d7dde3;border-radius:4px;height:24px;padding:0 8px;cursor:pointer}\
 .ovd-mini-btn:disabled{opacity:.45;cursor:default;background:#f7f9fa}\
-/* 刷新间隔：右侧带「刷新」文字的紧凑下拉，和左边的重启按钮两端对称 */\
+/* 刷新间隔：右侧带「自动刷新」文字的紧凑下拉，和左边的重启按钮两端对称 */\
 .refresh-wrap{display:inline-flex;align-items:center;gap:5px}\
 .refresh-label{font-size:11px;color:#657585}\
 .ovd-poll-sel{font-family:inherit;font-size:11px;color:#222a31;background:#fff;border:1px solid #d7dde3;border-radius:4px;height:24px;padding:0 2px;cursor:pointer;max-width:62px}\
 .ovd-poll-sel:focus{outline:none;border-color:#8fb8d8}\
-/* 卡片说明：四张卡片同一水平线；刷新那条右对齐，其余三条左对齐 */\
-.ovd-ctrl-hint{font-size:12px;color:#9aa6b2;line-height:1.6;margin-top:6px;text-align:right}\
-.ovd-ctrl-hint.left{text-align:left}\
+/* 卡片说明：四张卡片同一水平线，全部左对齐 */\
+.ovd-ctrl-hint{font-size:12px;color:#9aa6b2;line-height:1.6;margin-top:6px;text-align:left}\
 .ovd-stat-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:10px;margin-top:14px}\
 .ovd-stat{font-family:inherit;text-align:left;background:#fff;border:1px solid #d7dde3;border-radius:8px;padding:14px 15px;cursor:pointer;min-width:0;color:#222a31}\
 .ovd-stat:hover{border-color:#b9c6d1;background:#fafbfc}\
@@ -139,8 +139,8 @@ var CSS = '\
 .ovd-dtl-v{text-align:right;color:#222a31;min-width:0;overflow-wrap:anywhere}\
 .ovd-dtl-v.mono{font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:12px}\
 .ovd-lock-sub{font-size:12.5px;color:#657585;margin-top:6px}\
-@media (max-width:900px){.ovd-stat-grid{grid-template-columns:repeat(4,1fr)}.ovd-ctrl-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}\
-@media (max-width:560px){.ovd-stat-grid{grid-template-columns:repeat(2,1fr)}.ovd-ap-grid{grid-template-columns:1fr}.ovd-ctrl-grid{grid-template-columns:1fr}}\
+@media (max-width:900px){.ovd-stat-grid{grid-template-columns:repeat(4,1fr)}.ovd-ctrl-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ovd-ctrl-grid>.ovd-ctrl:first-child{grid-column:1/-1}}\
+@media (max-width:560px){.ovd-stat-grid{grid-template-columns:repeat(2,1fr)}.ovd-ap-grid{grid-template-columns:1fr}.ovd-ctrl-grid{grid-template-columns:1fr}.ovd-ctrl-grid>.ovd-ctrl:first-child{grid-column:auto}}\
 ';
 
 function ensureOvdStyle() {
@@ -466,16 +466,16 @@ return view.extend({
 			'class': 'ovd-mini-btn', 'type': 'button', 'click': handleRestart
 		}, _('重启'));
 
-		/* 刷新间隔下拉框：关闭 / 2秒 / 5秒 / 10秒，放在卡片右边，与左边的重启按钮两端对称。
-		 * 带「刷新」文字标签、紧凑样式，四列窄卡片里也放得下。
+		/* 自动刷新下拉框：关闭 / 2秒 / 5秒 / 10秒 / 15秒，放在卡片右边，与左边的重启按钮两端对称。
+		 * 带「自动刷新」文字标签、紧凑样式，运行卡加宽后放得下。
 		 * 独立于运行开关：关掉后页面不再自动刷新，只有手动刷新才拉一次。 */
 		pollSelect = E('select', {
 			'class': 'ovd-poll-sel',
-			'aria-label': _('刷新间隔'),
-			'title': _('刷新间隔：关闭后页面不再自动刷新'),
+			'aria-label': _('自动刷新间隔'),
+			'title': _('自动刷新间隔：关闭后页面不再自动刷新'),
 			'change': function () {
 				var v = parseInt(pollSelect.value, 10);
-				if (isNaN(v) || [0, 2, 5, 10].indexOf(v) < 0) v = 5;
+				if (isNaN(v) || [0, 2, 5, 10, 15].indexOf(v) < 0) v = 5;
 				pollInterval = v;
 				startPollTimer();
 				CPD.api('poll', 'set', [String(v)]).catch(function (e) {
@@ -486,7 +486,8 @@ return view.extend({
 			E('option', { value: '0' }, _('关闭')),
 			E('option', { value: '2' }, _('2秒')),
 			E('option', { value: '5' }, _('5秒')),
-			E('option', { value: '10' }, _('10秒'))
+			E('option', { value: '10' }, _('10秒')),
+			E('option', { value: '15' }, _('15秒'))
 		]);
 
 		/* 服务 = 开机自启：只读后端 /etc/init.d/opennds enabled 的返回码，
@@ -1865,11 +1866,11 @@ return view.extend({
 					E('div', { 'class': 'ovd-ctrl-op' }, [
 						restartBtn,
 						E('span', { 'class': 'refresh-wrap' }, [
-							E('span', { 'class': 'refresh-label' }, _('刷新')),
+							E('span', { 'class': 'refresh-label' }, _('自动刷新')),
 							pollSelect
 						])
 					]),
-					E('div', { 'class': 'ovd-ctrl-hint' }, _('建议：停止强制门户后关闭刷新可以节省系统资源。'))
+					E('div', { 'class': 'ovd-ctrl-hint' }, _('停止强制门户后关闭自动刷新可以节省系统资源。'))
 				]),
 				/* 2 接管：auto_run */
 				E('div', { 'class': 'ovd-ctrl' }, [
@@ -1879,7 +1880,7 @@ return view.extend({
 						autorunSwitch
 					]),
 					E('div', { 'class': 'ovd-ctrl-op' }),
-					E('div', { 'class': 'ovd-ctrl-hint left' }, _('运行强制门户系统。'))
+					E('div', { 'class': 'ovd-ctrl-hint' }, _('运行强制门户系统。'))
 				]),
 				/* 3 进程：option enabled */
 				E('div', { 'class': 'ovd-ctrl' }, [
@@ -1889,7 +1890,7 @@ return view.extend({
 						enabledSwitch
 					]),
 					E('div', { 'class': 'ovd-ctrl-op' }),
-					E('div', { 'class': 'ovd-ctrl-hint left' }, _('允许启动强制门户进程。'))
+					E('div', { 'class': 'ovd-ctrl-hint' }, _('允许启动强制门户进程。'))
 				]),
 				/* 4 服务：开机自启 */
 				E('div', { 'class': 'ovd-ctrl' }, [
@@ -1899,7 +1900,7 @@ return view.extend({
 						bootSwitch
 					]),
 					E('div', { 'class': 'ovd-ctrl-op' }),
-					E('div', { 'class': 'ovd-ctrl-hint left' }, _('跟随系统启动。'))
+					E('div', { 'class': 'ovd-ctrl-hint' }, _('跟随系统启动。'))
 				])
 			])
 		]));

@@ -147,30 +147,24 @@ cpd_auto_restore() {
 	# 不能再据此退回验证主题——否则就出现"能上网却显示验证主题"。
 	do_ndsctl auth "$clientmac" "$mins"
 	zone_debug "auto-restored $clientmac (${mins} min left), ndsstatus=$ndsstatus, show restore portal"
-	# 放行在前、展示在后：先 ndsctl auth 放行，再展示恢复门户网页。
-	# 门户文件由设置页上传（纯网页，用户不必写放行代码）；没上传则用极简 OK 页兜底。
+	# 放行在前、展示在后：先 ndsctl auth 放行，再执行恢复门户脚本展示页面。
+	# 门户脚本由设置页上传（.sh，执行时输出完整 HTML）；没上传则用极简 OK 页兜底。
 	cpd_show_restore_portal
 	exit 0
 }
 
-# 展示恢复门户网页：cpd/restore/ 下要么一个网页单文件，要么一个含 theme.* 的文件夹。
-# 两处查找口径与 api.sh 的 rp_entry 一致。读不到任何门户就输出极简 OK 页。
+# 展示恢复门户：cpd/restore/ 下只认一个 .sh 脚本，source 执行它输出完整 HTML。
+# 查找口径与 api.sh 的 rp_entry 一致；目录里若有旧 html 文件不识别也不动。
+# 读不到任何 .sh 脚本就输出极简 OK 页。
+# 脚本在 libopennds source 后的同一 shell 里执行，clientmac/clientip/ndsctl 均可用，
+# 门户脚本据此填真实会话数据（见 dist/restore_session.sh）。
 cpd_show_restore_portal() {
-	local rdir="$CPD_ROOT/restore" f t
+	local rdir="$CPD_ROOT/restore" f
 	[ -d "$rdir" ] || { cpd_ok_page; return 0; }
-	for f in "$rdir"/*; do
-		[ -e "$f" ] || continue
-		if [ -f "$f" ]; then
-			case "$(printf '%s' "${f##*/}" | tr 'A-Z' 'a-z')" in
-				*.html | *.htm | *.mhtml | *.mht | *.xhtml | *.xht) cat "$f"; return 0 ;;
-			esac
-		fi
-		if [ -d "$f" ]; then
-			for t in "$f"/theme.html "$f"/theme.htm "$f"/theme.mhtml \
-				"$f"/theme.mht "$f"/theme.xhtml "$f"/theme.xht; do
-				[ -f "$t" ] && { cat "$t"; return 0; }
-			done
-		fi
+	for f in "$rdir"/*.sh; do
+		[ -f "$f" ] || continue
+		. "$f"
+		return 0
 	done
 	cpd_ok_page
 }

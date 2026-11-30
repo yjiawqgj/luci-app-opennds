@@ -311,7 +311,7 @@ return view.extend({
 			sec2.appendChild(fupBox);
 			advancedPanel.appendChild(sec2);
 
-			/* 恢复门户：漏恢复客户端重连放行时展示的自定义网页 */
+			/* 恢复门户：漏恢复客户端重连放行时执行的自定义门户脚本（.sh） */
 			var rsec = CPD.section(_('恢复门户'), 'Restore Portal');
 			rsec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' }, [
 				_('为已经通过认证的客户端在门户验证系统重启后重新连接网络时提供直接认证。'),
@@ -325,8 +325,7 @@ return view.extend({
 			var rtools = E('div', {
 				'style': 'display:flex;gap:10px;flex-wrap:wrap;margin-top:6px'
 			}, [
-				E('button', { 'class': 'cbi-button', 'click': rpPickFile }, _('上传门户')),
-				E('button', { 'class': 'cbi-button', 'click': rpPickFolder }, _('上传门户文件夹')),
+				E('button', { 'class': 'cbi-button', 'click': rpPickFile }, _('上传门户脚本')),
 				E('button', {
 					'class': 'cbi-button cbi-button-negative',
 					'click': askRestoreClean
@@ -335,11 +334,8 @@ return view.extend({
 			rsec.appendChild(rtools);
 			rsec.appendChild(E('div', { 'style': 'margin-top:10px' }, [
 				E('input', {
-					'type': 'file', 'accept': '.html,.htm,.mhtml,.mht,.xhtml,.xht',
+					'type': 'file', 'accept': '.sh',
 					'id': 'cpd-restore-file', 'style': 'display:none'
-				}),
-				E('input', {
-					'type': 'file', 'webkitdirectory': '', 'id': 'cpd-restore-dir', 'style': 'display:none'
 				})
 			]));
 
@@ -642,7 +638,7 @@ return view.extend({
 			if (retainPathInput.value !== state.retainPath) retainPathInput.value = state.retainPath;
 		}
 		function rpExtOk(name) {
-			return /\.(html|htm|mhtml|mht|xhtml|xht)$/i.test(name || '');
+			return /\.sh$/i.test(name || '');
 		}
 		function rpPickFile() {
 			var input = document.getElementById('cpd-restore-file');
@@ -652,7 +648,7 @@ return view.extend({
 				if (!f) return;
 				var name = f.name || '';
 				if (!rpExtOk(name)) {
-					CPD.toast(_('只接受网页文件（.html/.htm/.mhtml/.mht/.xhtml/.xht）或含 theme.html 的文件夹'), 'warn');
+					CPD.toast(_('只接受 .sh 门户脚本文件'), 'warn');
 					return;
 				}
 				if (nameBytes(name) > 31) {
@@ -667,83 +663,6 @@ return view.extend({
 					return rpUpload(name, text);
 				}, function (e) {
 					CPD.toast(CPD.errText(e, _('上传失败')), 'err');
-				});
-			};
-			input.click();
-		}
-		function rpPickFolder() {
-			var input = document.getElementById('cpd-restore-dir');
-			input.value = '';
-			input.onchange = function () {
-				var files = Array.prototype.slice.call(input.files || []);
-				if (!files.length) return;
-				var rels = [], folderName = '', hasEntry = false, bad = null;
-				files.forEach(function (f) {
-					var rp = f.webkitRelativePath || f.name || '';
-					var segs = rp.split('/');
-					if (!folderName) folderName = segs[0] || '';
-					var sub = segs.slice(1).join('/');
-					if (!sub) return;
-					rels.push({ f: f, sub: sub });
-					var base = segs[segs.length - 1];
-					if (/^theme\.(html|htm|mhtml|mht|xhtml|xht)$/i.test(base)) hasEntry = true;
-					if (/[\x00-\x1f]/.test(sub) || sub.split('/').indexOf('..') >= 0) bad = sub;
-				});
-				if (!folderName || bad !== null) {
-					CPD.toast((bad || folderName) + '：' + _('文件名含非法字符，无法上传'), 'warn');
-					return;
-				}
-				if (!hasEntry) {
-					CPD.toast(_('文件夹里必须有 theme.html（或 theme.htm/.mhtml/.mht/.xhtml/.xht）主文件'), 'warn');
-					return;
-				}
-				if (nameBytes(folderName) > 31) {
-					CPD.toast(folderName + '：' + _('文件名过长（最多 31 个字符）'), 'warn');
-					return;
-				}
-				if (!fileNameOk(folderName)) {
-					CPD.toast(folderName + '：' + _('文件名含非法字符，无法上传'), 'warn');
-					return;
-				}
-				var id = genId();
-				var dirs = [];
-				rels.forEach(function (r) {
-					var segs = r.sub.split('/');
-					segs.pop();
-					for (var i = 1; i <= segs.length; i++) {
-						var d = segs.slice(0, i).join('/');
-						if (dirs.indexOf(d) < 0) dirs.push(d);
-					}
-				});
-				dirs.sort(function (a, b) {
-					return a.split('/').length - b.split('/').length;
-				});
-				var chain = CPD.api('restoreportal', 'upload_begin', [id]).then(function (j) {
-					if (!j.ok) throw { error: j.error || 'upload_begin 失败' };
-				});
-				dirs.forEach(function (d) {
-					chain = chain.then(function () {
-						return CPD.api('restoreportal', 'upload_mkdir', [id, folderName, d])
-							.then(function (j) {
-								if (!j || !j.ok) throw { error: (j && j.error) || _('创建上传目录失败') };
-							});
-					});
-				});
-				rels.forEach(function (r) {
-					chain = chain.then(function () {
-						return readText(r.f).then(function (text) {
-							return fs.write('/tmp/zone_up/' + id + '/' + folderName + '/' + r.sub, text);
-						});
-					});
-				});
-				chain.then(function () {
-					return CPD.api('restoreportal', 'upload_store', [id, 'dir', folderName]);
-				}).then(function (j) {
-					if (!j.ok) throw { error: j.error || '上传失败' };
-					CPD.notify(_('已上传恢复门户文件夹 %s').format(folderName), 'ok');
-					refresh();
-				}).catch(function (e) {
-					CPD.notify(CPD.errText(e, _('上传失败')), 'err');
 				});
 			};
 			input.click();
