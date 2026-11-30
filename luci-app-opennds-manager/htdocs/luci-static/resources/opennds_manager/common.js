@@ -361,6 +361,19 @@ var CPD = L.Class.extend({
 		return ui.showModal(title, list);
 	},
 
+	/* 上传完成弹窗：原生 showModal 自带遮罩，无标题、只有一句文字，2 秒自动关。
+	 * 不出横幅（用户要求）；连续上传时先清掉上一次的定时器，避免前一个 timer
+	 * 把刚弹出的窗关掉。 */
+	doneModal: function (text) {
+		var self = this;
+		ui.showModal(null, [E('p', {}, text || _('上传完成'))]);
+		if (self._doneTimer) { clearTimeout(self._doneTimer); self._doneTimer = null; }
+		self._doneTimer = setTimeout(function () {
+			try { ui.hideModal(); } catch (e) {}
+			self._doneTimer = null;
+		}, 2000);
+	},
+
 	/* 二次确认弹窗：统一不显示标题栏，只留正文一句确认语 + 按钮。
 	 * title 参数保留是为了兼容旧调用（传了也不渲染），新调用一律只写正文。 */
 	confirm: function (title, text, okText, danger, onok, noTitle) {

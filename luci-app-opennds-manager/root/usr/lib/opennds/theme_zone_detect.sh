@@ -153,15 +153,24 @@ cpd_auto_restore() {
 	exit 0
 }
 
-# 展示恢复门户：cpd/restore/ 下只认一个 .sh 脚本，source 执行它输出完整 HTML。
-# 查找口径与 api.sh 的 rp_entry 一致；目录里若有旧 html 文件不识别也不动。
-# 读不到任何 .sh 脚本就输出极简 OK 页。
+# 展示恢复门户：cpd/restore/ 下认两种主脚本，source 执行它输出完整 HTML。
+# 查找口径与 api.sh 的 rp_entry 一致：
+#  - 单文件门户 restore/xxx.sh
+#  - 文件夹门户 restore/<文件夹>/theme.sh（主脚本名固定 theme.sh）
+# 目录里若有旧 html 文件不识别也不动；读不到主脚本就输出极简 OK 页。
 # 脚本在 libopennds source 后的同一 shell 里执行，clientmac/clientip/ndsctl 均可用，
 # 门户脚本据此填真实会话数据（见 dist/restore_session.sh）。
 cpd_show_restore_portal() {
 	local rdir="$CPD_ROOT/restore" f
 	[ -d "$rdir" ] || { cpd_ok_page; return 0; }
+	# 单文件门户优先
 	for f in "$rdir"/*.sh; do
+		[ -f "$f" ] || continue
+		. "$f"
+		return 0
+	done
+	# 文件夹门户：遍历子目录找 theme.sh
+	for f in "$rdir"/*/theme.sh; do
 		[ -f "$f" ] || continue
 		. "$f"
 		return 0

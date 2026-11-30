@@ -326,16 +326,23 @@ return view.extend({
 				'style': 'display:flex;gap:10px;flex-wrap:wrap;margin-top:6px'
 			}, [
 				E('button', { 'class': 'cbi-button', 'click': rpPickFile }, _('上传门户脚本')),
+				E('button', { 'class': 'cbi-button', 'click': rpPickDir }, _('上传文件夹')),
 				E('button', {
 					'class': 'cbi-button cbi-button-negative',
 					'click': askRestoreClean
 				}, _('清理'))
 			]);
 			rsec.appendChild(rtools);
+			rsec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'margin-top:9px' },
+				_('单文件只支持 sh 脚本，上传文件夹则文件夹内必须有一个 theme.sh 的主脚本。')));
 			rsec.appendChild(E('div', { 'style': 'margin-top:10px' }, [
 				E('input', {
 					'type': 'file', 'accept': '.sh',
 					'id': 'cpd-restore-file', 'style': 'display:none'
+				}),
+				E('input', {
+					'type': 'file', 'webkitdirectory': '',
+					'id': 'cpd-restore-dir', 'style': 'display:none'
 				})
 			]));
 
@@ -489,11 +496,13 @@ return view.extend({
 					CPD.toast(name + '：' + _('文件名含非法字符，无法上传'), 'warn');
 					return;
 				}
-				readText(f).then(function (text) {
-					return uploadDefault(name, text);
-				}, function (e) {
-					CPD.toast(CPD.errText(e, _('上传失败')), 'err');
+			readText(f).then(function (text) {
+				CPD.confirm(null, _('确定上传 %s？').format(name), _('上传'), false, function () {
+					uploadDefault(name, text);
 				});
+			}, function (e) {
+				CPD.toast(CPD.errText(e, _('上传失败')), 'err');
+			});
 			};
 			input.click();
 		}
@@ -566,16 +575,17 @@ return view.extend({
 						});
 					});
 				});
+				CPD.confirm(null, _('确定上传 %s？').format(folderName), _('上传'), false, function () {
 				chain.then(function () {
 					return CPD.api('settings', 'upload_default', [tab, id, 'dir', folderName]);
 				}).then(function (j) {
 					if (!j.ok) throw { error: j.error || '上传失败' };
-					CPD.notify(_('已上传门户文件夹 %s（%s），并已在门户选择中启用')
-						.format(folderName, j.path || portalPath(tab) + folderName), 'ok');
+					CPD.doneModal();
 					uploadActivated(tab, folderName);
 				}).catch(function (e) {
 					CPD.notify(CPD.errText(e, _('上传失败')), 'err');
 				});
+			});
 			};
 			input.click();
 		}
@@ -589,7 +599,7 @@ return view.extend({
 				return CPD.api('settings', 'upload_default', [tab, id, 'file', name]);
 			}).then(function (j) {
 				if (!j.ok) throw { error: j.error || '上传失败' };
-				CPD.toast(_('已上传 %s，并在门户选择中启用').format(name), 'ok');
+				CPD.doneModal();
 				uploadActivated(tab, name);
 			}).catch(function (e) {
 				CPD.toast(CPD.errText(e, _('上传失败')), 'err');
@@ -660,7 +670,9 @@ return view.extend({
 					return;
 				}
 				readText(f).then(function (text) {
-					return rpUpload(name, text);
+					CPD.confirm(null, _('确定上传 %s？').format(name), _('上传'), false, function () {
+						rpUpload(name, text);
+					});
 				}, function (e) {
 					CPD.toast(CPD.errText(e, _('上传失败')), 'err');
 				});
@@ -676,7 +688,91 @@ return view.extend({
 				return CPD.api('restoreportal', 'upload_store', [id, 'file', name]);
 			}).then(function (j) {
 				if (!j.ok) throw { error: j.error || '上传失败' };
-				CPD.notify(_('已上传恢复门户 %s').format(name), 'ok');
+				CPD.doneModal();
+				refresh();
+			}).catch(function (e) {
+				CPD.notify(CPD.errText(e, _('上传失败')), 'err');
+			});
+		}
+		/* 恢复门户文件夹：目录里必须有 theme.sh 主脚本，整目录入库到 restore/。 */
+		function rpPickDir() {
+			var input = document.getElementById('cpd-restore-dir');
+			input.value = '';
+			input.onchange = function () {
+				var files = Array.prototype.slice.call(input.files || []);
+				if (!files.length) return;
+				var rels = [], folderName = '', hasEntry = false, bad = null;
+				files.forEach(function (f) {
+					var rp = f.webkitRelativePath || f.name || '';
+					var segs = rp.split('/');
+					if (!folderName) folderName = segs[0] || '';
+					var sub = segs.slice(1).join('/');
+					if (!sub) return;
+					rels.push({ f: f, sub: sub });
+					var base = segs[segs.length - 1];
+					if (base === 'theme.sh') hasEntry = true;
+					if (/[\x00-\x1f]/.test(sub) || sub.split('/').indexOf('..') >= 0) bad = sub;
+				});
+				if (!folderName || bad !== null) {
+					CPD.toast((bad || folderName) + '：' + _('文件名含非法字符，无法上传'), 'warn');
+					return;
+				}
+				if (!hasEntry) {
+					CPD.toast(_('文件夹内必须有一个 theme.sh 的主脚本'), 'warn');
+					return;
+				}
+				if (nameBytes(folderName) > 31) {
+					CPD.toast(folderName + '：' + _('文件名过长（最多 31 个字符）'), 'warn');
+					return;
+				}
+				if (!fileNameOk(folderName)) {
+					CPD.toast(folderName + '：' + _('文件名含非法字符，无法上传'), 'warn');
+					return;
+				}
+				CPD.confirm(null, _('确定上传 %s？').format(folderName), _('上传'), false, function () {
+					rpUploadDir(rels, folderName);
+				});
+			};
+			input.click();
+		}
+		function rpUploadDir(rels, folderName) {
+			var id = genId();
+			var dirs = [];
+			rels.forEach(function (r) {
+				var segs = r.sub.split('/');
+				segs.pop();
+				for (var i = 1; i <= segs.length; i++) {
+					var d = segs.slice(0, i).join('/');
+					if (dirs.indexOf(d) < 0) dirs.push(d);
+				}
+			});
+			dirs.sort(function (a, b) { return a.split('/').length - b.split('/').length; });
+			var chain = CPD.api('restoreportal', 'upload_begin', [id]).then(function (j) {
+				if (!j.ok) throw { error: j.error || 'upload_begin 失败' };
+				return CPD.api('restoreportal', 'upload_mkdir', [id, folderName]);
+			}).then(function (j) {
+				if (!j || !j.ok) throw { error: (j && j.error) || _('创建上传目录失败') };
+			});
+			dirs.forEach(function (d) {
+				chain = chain.then(function () {
+					return CPD.api('restoreportal', 'upload_mkdir', [id, folderName, d])
+						.then(function (j) {
+							if (!j || !j.ok) throw { error: (j && j.error) || _('创建上传目录失败') };
+						});
+				});
+			});
+			rels.forEach(function (r) {
+				chain = chain.then(function () {
+					return readText(r.f).then(function (text) {
+						return fs.write('/tmp/zone_up/' + id + '/' + folderName + '/' + r.sub, text);
+					});
+				});
+			});
+			chain.then(function () {
+				return CPD.api('restoreportal', 'upload_store', [id, 'dir', folderName]);
+			}).then(function (j) {
+				if (!j.ok) throw { error: j.error || '上传失败' };
+				CPD.doneModal();
 				refresh();
 			}).catch(function (e) {
 				CPD.notify(CPD.errText(e, _('上传失败')), 'err');

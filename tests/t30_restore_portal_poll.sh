@@ -64,6 +64,33 @@ ck "清理返回 ok" '"ok":1' "$out"
 st=$(call restoreportal status)
 ck "清理后 configured=false" '"configured":false' "$st"
 
+echo "== A5b 文件夹门户：含 theme.sh 入库、status 报 dir、与单文件互斥 =="
+mkdir -p "$S/up/u4/my-theme/assets"
+printf '#!/bin/sh\necho DIR-PORTAL\n' >"$S/up/u4/my-theme/theme.sh"
+printf 'body{}' >"$S/up/u4/my-theme/assets/style.css"
+out=$(call restoreportal upload_mkdir u4 my-theme)
+ck "建临时目录返回 ok" '"ok":1' "$out"
+out=$(call restoreportal upload_mkdir u4 my-theme assets)
+ck "建子目录返回 ok" '"ok":1' "$out"
+out=$(call restoreportal upload_store u4 dir my-theme)
+ck "文件夹入库返回 ok" '"ok":1' "$out"
+[ -f "$RDIR/my-theme/theme.sh" ] && echo "  OK   theme.sh 落盘" || { echo "  FAIL theme.sh 未落盘"; fail=1; }
+[ -f "$RDIR/my-theme/assets/style.css" ] && echo "  OK   子目录文件落盘" || { echo "  FAIL 子目录未落盘"; fail=1; }
+st=$(call restoreportal status)
+ck "status 报 kind=dir" '"kind":"dir"' "$st"
+ck "status name=文件夹名" '"name":"my-theme"' "$st"
+ck "status path 指向 theme.sh" "\"path\":\"$RDIR/my-theme/theme.sh\"" "$st"
+echo "== A5c 文件夹缺 theme.sh 被拒 =="
+mkdir -p "$S/up/u5/bad"; printf x >"$S/up/u5/bad/readme.txt"
+out=$(call restoreportal upload_store u5 dir bad 2>/dev/null)
+case "$out" in *'"ok":1'*) echo "  FAIL 缺 theme.sh 竟通过"; fail=1;; *) echo "  OK   缺 theme.sh 被拒";; esac
+echo "== A5d 单文件覆盖文件夹门户（互斥）=="
+mkdir -p "$S/up/u6"; printf '#!/bin/sh\necho NEWFILE\n' >"$S/up/u6/again.sh"
+out=$(call restoreportal upload_store u6 file again.sh)
+ck "单文件覆盖返回 ok" '"ok":1' "$out"
+[ ! -e "$RDIR/my-theme" ] && echo "  OK   旧文件夹门户被互斥清掉" || { echo "  FAIL 旧文件夹仍在"; fail=1; }
+out=$(call restoreportal clean); ck "清理返回 ok" '"ok":1' "$out"
+
 echo "== A6 poll get/set（默认 5，支持 15，非法值拒绝）=="
 g=$(call poll get)
 ck "默认 5 秒" '"interval":5' "$g"

@@ -1220,12 +1220,11 @@ ov_client_row() {
 	[ "$blk" = 'true' ] && authorized=false
 
 	joined=$(fmt_time "$ss")
-	# 详情到期时间：只认认证通过那次写下的 session_end（与认证时间同条记录），
-	# 不用 ndsctl 的 se 或 authlog 覆盖——重连 / NDS 重启都不刷新。
-	# 已被解除认证时 AUTH_PAIR 无此 mac → 空串 → 前端显示 —。
+	# 详情到期时间：只认 authlog 的到期锚点——重连 / NDS 恢复都不刷新。
+	# 已被解除认证时 AUTH_CACHE 无此 mac → 空串 → 前端显示 —。
 	expires=$(auth_expire_fmt "$lm")
 	lim=$(ov_limits_json "$(entry_for_mac "$PM_LIST" "$lm")")
-	# 详情时间：认证时间取认证通过时落盘的 session_start（写死不变），
+	# 详情时间：认证时间 = 到期锚点 − 会话时长反推（写死不变），
 	# 上线时间由 hostapd 关联时长倒推（只有正在关联的设备才算得出，且不受 NDS 影响）。
 	local auth_t online_t
 	auth_t=$(auth_start_fmt "$lm")
@@ -1303,15 +1302,12 @@ EOF5
 # 是否还在有效期内"的权威源：NDS 关着、刚启动没就绪、首次装插件都靠它。
 # 不再自建缓存——自建缓存只在 NDS 运行时才写得到，首次安装/停服时是空的。
 #
-# AUTH_CACHE 每行：小写mac<TAB>到期时间戳（只留有效期内且未被主动登出的）
-# AUTH_PAIR  每行：小写mac<TAB>认证时刻<TAB>到期时刻，成对取自 binauthlog 同一条
-# 「认证通过」记录（client_auth / ndsctl_auth），排除 preemptive_auth（NDS 重启
-# 恢复）与已被 deauth 的客户端。详情的「认证时间」「到期时间」都从这里取，
-# 因此两者永远同一次认证、写死不变；断线重连 / NDS 重启都不刷新。
+# AUTH_CACHE 每行：小写mac<TAB>到期时间戳（只留有效期内且未被主动登出的）。
+# 详情的「到期时间」直接取这个锚点；「认证时间」= 锚点 − 会话时长（sessiontimeout，
+# 默认1440分=24h）反推，两者都只依赖 authlog，不受 binauthlog 清理 / 恢复记录影响。
 # authlog.mountpoint 可由 uci opennds.@opennds[0].log_mountpoint 覆盖；
 # 未配置时按 openNDS 的探测顺序取第一个 tmpfs（/tmp /run /var），默认 /tmp。
 AUTH_CACHE=''
-AUTH_PAIR=''
 
 # base64 解码（authlog 的 mac 键去掉了末尾 =）。纯 awk，不依赖 busybox base64 -d。
 # 输入是去掉末尾 = 的 base64（authlog 原样）。每 4 个 6-bit 字符还原 3 字节；
@@ -1393,9 +1389,8 @@ purge_client_logs() {
 	return 0
 }
 
-auth_cache_load() { # 读原生 authlog + binauthlog（排除主动登出）→ AUTH_CACHE / AUTH_PAIR
+auth_cache_load() { # 读原生 authlog + binauthlog（排除主动登出）→ AUTH_CACHE
 	AUTH_CACHE=''
-	AUTH_PAIR=''
 	local dir f now lm exp kb lastm
 	now=$(date +%s)
 	dir=$(authlog_dir)
@@ -1427,59 +1422,10 @@ auth_cache_load() { # 读原生 authlog + binauthlog（排除主动登出）→ 
 "
 	done <"$f"
 
-	# 详情认证时间/到期时间：以 authlog 的 session_end（到期时间）为「会话锚点」，
-	# 反查 binauthlog 里 session_end 落在同一锚点上的认证记录，取其中最早一次认证的
-	# session_start 当认证时间。原理：
-	#  - 同一次会话中途 WiFi 重连、NDS 重启恢复(写 preemptive_auth)都不改变到期时间，
-	#    auth_restore 用剩余时长恢复、session_end 仍是原值 → 从到期反查能聚拢到同一次
-	#    会话，取最早那条就是真正的首次认证时刻，不会被重启刷新。
-	#  - 会话到期被踢、手动解除后再认证会写入全新到期时间 → 旧记录与新锚点不符被排除，
-	#    自动换成新的一对认证时间/到期时间。
-	#  - 已解除认证的 mac 在 AUTH_CACHE 阶段就被排除，拿不到锚点 → 详情显示 —。
-	# 到期时间取「最早那条认证记录」写下的 session_end，与认证时间同条成对。
-	# 锚点容差 120 秒：auth_restore 按分钟取整恢复可能丢几秒，首次那条是精确值，
-	# 取最早时天然选中它。method 取末段（client_auth/ndsctl_auth/preemptive_auth→auth）。
-	if [ -f "$bl" ]; then
-		AUTH_PAIR=$(awk -v anchors="$AUTH_CACHE" '
-		BEGIN {
-			ac = split(anchors, al, "\n")
-			for (i = 1; i <= ac; i++) {
-				if (al[i] == "") continue
-				split(al[i], f, "\t")
-				if (f[1] != "") anchor[f[1]] = f[2] + 0
-			}
-		}
-		{
-			mac = ""; ss = ""; se = ""
-			# 兼容两种 binauthlog 格式：10.3.1 无引号、11.2.0 method/clientmac 带引号。
-			# 提取后统一去掉首尾双引号（gsub 只删值里的 "，MAC/数值不含引号，安全）。
-			if (match($0, /clientmac=[^,[:space:]]+/)) {
-				mac = substr($0, RSTART + 10, RLENGTH - 10)
-				gsub(/"/, "", mac)
-				mac = tolower(mac)
-			}
-			if (mac == "" || mac !~ /:/) next
-			if (!(mac in anchor)) next
-			if (match($0, /method=[^,[:space:]]+/) == 0) next
-			meth = substr($0, RSTART + 7, RLENGTH - 7)
-			gsub(/"/, "", meth)
-			nn = split(meth, parts, "_")
-			if (parts[nn] != "auth") next
-			if (match($0, /session_start=[0-9]+/))
-				ss = substr($0, RSTART + 14, RLENGTH - 14)
-			if (match($0, /session_end=[0-9]+/))
-				se = substr($0, RSTART + 12, RLENGTH - 12)
-			if (ss == "" || se == "") next
-			d = se + 0 - anchor[mac]
-			if (d < 0) d = -d
-			if (d > 120) next
-			if (!(mac in as) || (ss + 0) < (as[mac] + 0)) {
-				as[mac] = ss; ae[mac] = se
-			}
-		}
-		END { for (m in as) print m "\t" as[m] "\t" ae[m] }
-		' "$bl")
-	fi
+	# 详情认证/到期时间只从 AUTH_CACHE 的到期锚点算（见 auth_expire_fmt /
+	# auth_start_fmt），不再翻 binauthlog：恢复记录会刷日志、最早那条可能是恢复
+	# 认证，翻日志不可靠。到期锚点由 openNDS 写在 authlog 且恢复时保持不变，
+	# 认证时间用「到期锚点 − 会话时长」直接反推，两个数天然成对、写死不变。
 	return 0
 }
 
@@ -1488,22 +1434,28 @@ auth_cache_get() { # $1=小写 mac → 0=在有效期内认证过
 	printf '%s\n' "$AUTH_CACHE" | grep -qF "$1	"
 }
 
-# 详情「到期时间」：$1=小写 mac → 打印该次认证通过写下的 session_end（无则空串）。
-# 和认证时间成对取自 AUTH_PAIR 同一行，不再用 authlog / ndsctl 的值覆盖，
-# 保证「认证时间 + 到期时间」永远绑同一次认证、写死不变。
+# 详情「到期时间」：$1=小写 mac → authlog 里的到期锚点（AUTH_CACHE 的 exp）。
+# 该锚点由 openNDS 认证时写进 authlog，认证期内的恢复(auth_restore)只给剩余时长、
+# 不改 session_end（官方 binauth_log.sh 行为）→ 恢复多少次、日志清没清都不刷新到期。
 auth_expire_fmt() { # $1=小写 mac
-	[ -n "$AUTH_PAIR" ] || return 0
+	[ -n "$AUTH_CACHE" ] || return 0
 	local e
-	e=$(printf '%s\n' "$AUTH_PAIR" | awk -F'\t' -v m="$1" '$1 == m {print $3; exit}')
+	e=$(printf '%s\n' "$AUTH_CACHE" | awk -F'\t' -v m="$1" '$1 == m {print $2; exit}')
 	fmt_time "$e" || printf ''
 }
 
-# 详情「认证时间」：该 mac 认证通过时写下的 session_start → 格式化时间；无则空串
+# 详情「认证时间」：$1=小写 mac → 到期锚点 − 会话时长（sessiontimeout，默认1440分=24h）。
+# 按定稿：只看到期时间反推认证时间，不翻 binauthlog。与到期时间天然成对、写死不变，
+# 不受日志轮转 / 最早那条恰好是恢复记录影响，恢复多少次都显示同一个首次认证时刻。
 auth_start_fmt() { # $1=小写 mac
-	[ -n "$AUTH_PAIR" ] || return 0
-	local e
-	e=$(printf '%s\n' "$AUTH_PAIR" | awk -F'\t' -v m="$1" '$1 == m {print $2; exit}')
-	fmt_time "$e" || printf ''
+	[ -n "$AUTH_CACHE" ] || return 0
+	local e mins secs
+	e=$(printf '%s\n' "$AUTH_CACHE" | awk -F'\t' -v m="$1" '$1 == m {print $2; exit}')
+	case "$e" in '' | *[!0-9]*) return 0 ;; esac
+	mins="${CPD_DEFSESSION:-1440}"
+	case "$mins" in '' | *[!0-9]*) mins=1440 ;; esac
+	secs=$((mins * 60))
+	fmt_time "$((e - secs))" || printf ''
 }
 
 # 详情「上线时间」：当前时间 − 关联时长 → 格式化时间；没有关联时长则空串
@@ -5656,16 +5608,24 @@ st_clean_default() { # $1=tab $2=门户名（保留原名的那个文件/文件�
 
 # ============================================================
 # 恢复门户（r10 漏恢复放行后展示的自定义门户脚本）
-# cpd/restore/ 下只认一个 .sh 门户脚本，执行时输出完整 HTML 页面。
+# cpd/restore/ 下认两种形态，执行时输出完整 HTML 页面：
+#  - 单文件门户：restore/xxx.sh
+#  - 文件夹门户：restore/<文件夹>/theme.sh（主脚本名固定 theme.sh）
 # 放行代码在插件（主题脚本 cpd_auto_restore），门户脚本只负责展示。
-# 本版当全新开发处理：只识别 .sh；目录里若已有旧 html 文件，不识别也不主动
-# 删除，只有用户点「清理」才清空整个目录。
+# 目录里若已有旧 html 文件，不识别也不主动删除，只有点「清理」才清空整个目录。
 # ============================================================
 
-rp_entry() { # 找恢复门户 .sh 脚本路径；找不到返回 1（不输出）
+rp_entry() { # 找恢复门户主脚本路径；找不到返回 1（不输出）
 	[ -d "$RESTORE_ROOT" ] || return 1
 	local f
+	# 单文件门户优先
 	for f in "$RESTORE_ROOT"/*.sh; do
+		[ -f "$f" ] || continue
+		printf '%s' "$f"
+		return 0
+	done
+	# 文件夹门户：遍历子目录找 theme.sh
+	for f in "$RESTORE_ROOT"/*/theme.sh; do
 		[ -f "$f" ] || continue
 		printf '%s' "$f"
 		return 0
@@ -5674,49 +5634,91 @@ rp_entry() { # 找恢复门户 .sh 脚本路径；找不到返回 1（不输出�
 }
 
 rp_status() {
-	local entry='' name='' base
+	local entry='' name='' kind='' base
 	entry=$(rp_entry) || entry=''
 	if [ -n "$entry" ]; then
 		base="${entry##*/}"
-		name="${base%.sh}"
+		if [ "$base" = 'theme.sh' ]; then
+			# 文件夹门户：name 取所在文件夹名
+			kind='dir'
+			name=$(basename "$(dirname "$entry")" 2>/dev/null)
+		else
+			kind='file'
+			name="${base%.sh}"
+		fi
 	fi
 	printf '{"ok":1,"configured":%s,"name":"%s","kind":"%s","path":"%s"}\n' \
 		"$([ -n "$entry" ] && printf true || printf false)" \
-		"$(json_escape "$name")" '' "$(json_escape "$entry")"
+		"$(json_escape "$name")" "$(json_escape "$kind")" "$(json_escape "$entry")"
 }
 
-rp_upload_mkdir() { # 保留兼容：sh 单脚本不需要建目录，直接返回 ok
+rp_upload_mkdir() { # $1=id $2=文件夹原名 [$3=相对子路径（建嵌套目录用）]
+	local id="$1" name="$2" sub="${3:-}"
+	case "$id" in '' | *[!A-Za-z0-9]*) out_err '上传 id 非法' ;; esac
+	[ "$(name_bytes "$name")" -le 31 ] 2>/dev/null || out_err '文件名过长（最多 31 个字符）'
+	name_ok "$name" 31 || out_err '文件名含非法字符，无法上传'
+	if [ -n "$sub" ]; then
+		case "$sub" in /* | *//*) out_err '子路径非法' ;; esac
+		local seg oldifs="$IFS"
+		IFS='/'
+		for seg in $sub; do
+			[ -n "$seg" ] || continue
+			name_ok "$seg" 31 || out_err '子路径含非法名称'
+		done
+		IFS="$oldifs"
+	fi
+	[ -d "$ZONE_UP/$id" ] || out_err '上传会话不存在或已过期，请重新上传'
+	acquire_lock
+	mkdir -p "$ZONE_UP/$id/$name${sub:+/$sub}" 2>/dev/null || out_err '无法创建上传临时文件夹'
 	printf '{"ok":1}\n'
 }
 
-rp_upload_store() { # $1=id $2=kind(仅 file) $3=脚本名(.sh)
+rp_upload_store() { # $1=id $2=kind(file|dir) $3=文件名(.sh)或文件夹名
 	local id="$1" kind="$2" name="$3"
 	case "$id" in '' | *[!A-Za-z0-9]*) out_err '上传 id 非法' ;; esac
-	[ "$kind" = 'file' ] || out_err 'kind 必须是 file'
+	case "$kind" in file | dir) ;; *) out_err 'kind 必须是 file 或 dir' ;; esac
 	[ "$(name_bytes "$name")" -le 31 ] 2>/dev/null || out_err '文件名过长（最多 31 个字符）'
 	name_ok "$name" 31 || out_err '文件名含非法字符，无法上传'
-	restore_script_ok "$name" || out_err '只接受 .sh 门户脚本文件'
 	local tmp="$ZONE_UP/$id/$name"
-	[ -f "$tmp" ] || out_err '上传会话不存在或已过期，请重新上传'
+	if [ "$kind" = 'file' ]; then
+		restore_script_ok "$name" || out_err '只接受 .sh 门户脚本文件'
+		[ -f "$tmp" ] || out_err '上传会话不存在或已过期，请重新上传'
+	else
+		[ -d "$tmp" ] || out_err '上传会话不存在或已过期，请重新上传'
+		[ -f "$tmp/theme.sh" ] || out_err '文件夹内必须有一个 theme.sh 的主脚本'
+	fi
 	acquire_lock
 	mkdir -p "$RESTORE_ROOT" 2>/dev/null || out_err '无法创建恢复门户目录'
-	# 互斥覆盖：只删旧的 .sh 脚本；目录里其它文件（如旧 html）不动，
-	# 只有点「清理」才由 rp_clean 清空整个目录。
+	# 互斥覆盖：恢复门户只保留一套。删掉旧的 .sh 单文件门户和旧的文件夹门户；
+	# 目录里其它散落文件（如旧 html）不动，只有点「清理」才由 rp_clean 清空整个目录。
 	local f
-	for f in "$RESTORE_ROOT"/*.sh; do
-		[ -f "$f" ] && rm -f "$f" 2>/dev/null
+	for f in "$RESTORE_ROOT"/*.sh "$RESTORE_ROOT"/*/theme.sh; do
+		[ -e "$f" ] || continue
+		if [ "${f##*/}" = 'theme.sh' ]; then
+			rm -rf "$(dirname "$f")" 2>/dev/null
+		else
+			rm -f "$f" 2>/dev/null
+		fi
 	done
-	cp "$tmp" "$RESTORE_ROOT/$name.tmp" 2>/dev/null || out_err '写入门户脚本失败'
-	mv "$RESTORE_ROOT/$name.tmp" "$RESTORE_ROOT/$name" 2>/dev/null || {
-		rm -f "$RESTORE_ROOT/$name.tmp" 2>/dev/null
-		out_err '替换门户脚本失败'
-	}
-	chmod 644 "$RESTORE_ROOT/$name" 2>/dev/null
+	if [ "$kind" = 'file' ]; then
+		cp "$tmp" "$RESTORE_ROOT/$name.tmp" 2>/dev/null || out_err '写入门户脚本失败'
+		mv "$RESTORE_ROOT/$name.tmp" "$RESTORE_ROOT/$name" 2>/dev/null || {
+			rm -f "$RESTORE_ROOT/$name.tmp" 2>/dev/null
+			out_err '替换门户脚本失败'
+		}
+		chmod 644 "$RESTORE_ROOT/$name" 2>/dev/null
+	else
+		rm -rf "$RESTORE_ROOT/$name" 2>/dev/null
+		mv "$tmp" "$RESTORE_ROOT/$name" 2>/dev/null || out_err '门户文件夹入库失败'
+		[ -f "$RESTORE_ROOT/$name/theme.sh" ] || out_err '门户文件夹里没有 theme.sh'
+		chmod -R a+rX "$RESTORE_ROOT/$name" 2>/dev/null
+		chmod 644 "$RESTORE_ROOT/$name/theme.sh" 2>/dev/null
+	fi
 	case "$ZONE_UP/$id" in "$ZONE_UP"/*) rm -rf "$ZONE_UP/$id" 2>/dev/null ;; esac
 	local ep
 	ep=$(rp_entry) || ep=''
 	printf '{"ok":1,"name":"%s","kind":"%s","path":"%s"}\n' \
-		"$(json_escape "$name")" 'file' "$(json_escape "$ep")"
+		"$(json_escape "$name")" "$(json_escape "$kind")" "$(json_escape "$ep")"
 }
 
 rp_clean() {

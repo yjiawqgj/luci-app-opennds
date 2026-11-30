@@ -197,15 +197,13 @@ esac
 IEOF
 chmod +x "$S/bin/ip"
 
-echo "== A7 详情时间：认证时间取最近一次认证；上线时间由关联时长倒推；默认会话时长 =="
-# binauthlog：真机 binauth_log.sh 认证成功写的是 method=client_auth（末段才是
-# auth），不是 method=auth。aa:bb:..:01 有两条（首次 T1、后来 T2），按用户口径
-# 「认证时间只认本次认证」取最近的 T2。
-T1=$((NOW - 3600))
+echo "== A7 详情时间：认证时间=到期锚点−会话时长反推；上线时间由关联时长倒推；默认会话时长 =="
+# 定稿口径（2026-11-30）：认证时间/到期时间只看 authlog 的到期锚点，不再翻 binauthlog。
+# 认证时间 = 锚点 − sessiontimeout（默认1440分）；这样日志清没清、最早是不是恢复记录都不影响。
+T1=$((NOW - 3600))      # 旧账（binauthlog 里故意放干扰记录，验证不再被采用）
 T2=$((NOW - 600))
-END7=$((NOW + 1800))   # 最新那次认证的到期，必须在未来（authlog 只收未过期锚点）
-# 两次独立认证：T1 那条已过期的旧账 + T2 那条当前有效会话。authlog 按真机只留
-# 最新一次的到期 END7 当锚点，反查即命中 T2 这条。
+END7=$((NOW + 1800))    # authlog 的到期锚点，必须在未来
+# binauthlog 放两条无关的认证记录：新逻辑完全不读它们，结果不应随之改变。
 printf 'Wed Nov 20 10:00:00 2024, method=client_auth, clientmac=aa:bb:cc:dd:ee:01, bytes_incoming=0, bytes_outgoing=0, session_start=%s, session_end=%s, token=x, custom=y\n' "$T1" "$T1" >"$CPD_NDSLOG_DIR/binauthlog.log"
 printf 'Wed Nov 20 11:00:00 2024, method=client_auth, clientmac=aa:bb:cc:dd:ee:01, bytes_incoming=0, bytes_outgoing=0, session_start=%s, session_end=%s, token=x, custom=y\n' "$T2" "$END7" >>"$CPD_NDSLOG_DIR/binauthlog.log"
 # 真机每次认证都会写 authlog（每个 mac 只留最新一条到期），新逻辑用它当会话锚点
@@ -258,11 +256,12 @@ r7=$(row "$out7" 'aa:bb:cc:dd:ee:01')
 case "$r7" in *'"authTime":"20'*) echo "  OK   认证时间有值（不再是—）";; *) echo "  FAIL 认证时间有值"; echo "       $r7"; fail=1;; esac
 case "$r7" in *'"onlineTime":"20'*) echo "  OK   上线时间有值（关联时长倒推）";; *) echo "  FAIL 上线时间有值"; echo "       $r7"; fail=1;; esac
 ck "默认会话时长=600" '"defaultSession":600' "$out7"
-# 认证时间=锚点(END7)命中的那条认证的 session_start=T2（不是更早的 T1）
-T2FMT=$(date -d "@$T2" '+%Y-%m-%d %H:%M' 2>/dev/null)
+# 认证时间 = 到期锚点 − 会话时长(600分) = END7 − 36000；到期时间 = 锚点 END7
+A7_START=$((END7 - 600 * 60))
+A7_STARTFMT=$(date -d "@$A7_START" '+%Y-%m-%d %H:%M' 2>/dev/null)
 END7FMT=$(date -d "@$END7" '+%Y-%m-%d %H:%M' 2>/dev/null)
-ck "认证时间=锚点命中那次的 session_start（client_auth）" "\"authTime\":\"$T2FMT\"" "$r7"
-ck "到期时间=同条 session_end（锚点）" "\"expires\":\"$END7FMT\"" "$r7"
+ck "认证时间=锚点−会话时长反推（不取 binauthlog 的 session_start）" "\"authTime\":\"$A7_STARTFMT\"" "$r7"
+ck "到期时间=authlog 锚点" "\"expires\":\"$END7FMT\"" "$r7"
 
 echo "== A8 NDS 关闭：认证时间/到期时间仍为锚点命中那次写下的值 =="
 # 关 NDS 后 ndsctl 拿不到数据，时间照旧从落盘的两条日志按锚点反查，不受停服影响。
@@ -271,13 +270,15 @@ r8=$(row "$out8" 'aa:bb:cc:dd:ee:01')
 case "$r8" in *'"authTime":"20'*) echo "  OK   关 NDS 后认证时间仍显示落盘值";; *) echo "  FAIL 关 NDS 后认证时间为空"; echo "       $r8"; fail=1;; esac
 ck "关 NDS 后到期时间=锚点那条的 session_end" "\"expires\":\"$END7FMT\"" "$r8"
 
-echo "== A11 认证时间/到期时间写死在认证那一次；重连/NDS重启不刷新；解除后显示—；再认证才更新 =="
-# 用户口径（2026-11-22）：
-#  - 认证时间/到期时间只认认证通过那次写下的 session_start/session_end（同一条）
-#  - 客户端断线重连、NDS 重启恢复(preemptive_auth) 都不刷新
+echo "== A11 认证时间=到期锚点−会话时长；重连/NDS重启不刷新；解除后显示—；再认证才更新 =="
+# 定稿口径（2026-11-30）：认证/到期时间只看 authlog 到期锚点，不再翻 binauthlog。
+#  - 认证时间 = 锚点 − sessiontimeout；到期时间 = 锚点，两者都写死不变
+#  - 客户端断线重连、NDS 重启恢复(preemptive_auth) 都不刷新；日志被清空也不影响
 #  - 会话到期 / 手动解除 / 中断超时解除 → 两个都显示 —；上线时间不受影响
-#  - 再次认证通过 → 换成新的一对
+#  - 再次认证通过 → 锚点换新，两个都跟着更新
 MAC1='aa:bb:cc:dd:ee:01'
+# 本段按 1440 分设计场景（END1=AUTH1+86400 正好等于 锚点−1440分），显式设定
+printf '1440' >"$MOCK_UCI_ROOT/opennds/opennds/sessiontimeout"
 # 带 connected_time 的 ubus 桩（上线时间要有值，验证解除认证后它仍在）
 cat >"$S/bin/ubus" <<'UEOF'
 #!/bin/sh
@@ -328,6 +329,7 @@ ck "A11-1 认证时间=认证那次写下" "\"authTime\":\"$AUTH1FMT\"" "$r11a"
 ck "A11-1 到期时间=同条 session_end" "\"expires\":\"$END1FMT\"" "$r11a"
 
 # 场景2：NDS 重启恢复写 preemptive_auth（session_start=now），时间不能被刷新
+# 新逻辑不读 binauthlog，锚点 END1 未变 → 认证时间仍是 END1−1440分=AUTH1
 printf 'method=preemptive_auth, clientmac=%s, session_start=%s, session_end=%s\n' "$MAC1" "$NOW" "$END1" >>"$CPD_NDSLOG_DIR/binauthlog.log"
 r11b=$(row "$(NDS_RUNNING=1 call overview dashboard)" "$MAC1")
 ck "A11-2 NDS重启恢复不刷新认证时间" "\"authTime\":\"$AUTH1FMT\"" "$r11b"
@@ -358,29 +360,26 @@ r11e=$(row "$(NDS_RUNNING=1 call overview dashboard)" "$MAC1")
 ck "A11-5 再认证后认证时间更新" "\"authTime\":\"$AUTH2FMT\"" "$r11e"
 ck "A11-5 再认证后到期时间更新" "\"expires\":\"$END2FMT\"" "$r11e"
 
-echo "== A12 到期锚点反查：免认证有认证时间；会话到期重连整对换新 =="
-# 场景1：免认证客户端(preemptive_auth)首次接入，也写 authlog 锚点 → 应显示认证时间
-# （旧逻辑把 preemptive_auth 全排除，这里会显示 —；新逻辑按锚点反查能取到）
+echo "== A12 到期锚点反推：免认证有认证时间；清空 binauthlog 不影响；锚点换新整对更新 =="
+# 场景1：免认证客户端(preemptive_auth)也写 authlog 锚点 → 认证时间 = 锚点−会话时长(1440分)
+# 新逻辑完全不读 binauthlog，这里特意清空它，验证认证时间照样算得出
 MF='aa:bb:cc:dd:ee:01'
-MAUTH=$((NOW - 7200))
 MEND=$((NOW + 7200))
-MAUTHFMT=$(date -d "@$MAUTH" '+%Y-%m-%d %H:%M' 2>/dev/null)
+M_START=$((MEND - 1440 * 60))
+M_STARTFMT=$(date -d "@$M_START" '+%Y-%m-%d %H:%M' 2>/dev/null)
 MENDFMT=$(date -d "@$MEND" '+%Y-%m-%d %H:%M' 2>/dev/null)
 : >"$CPD_NDSLOG_DIR/binauthlog.log"
-printf 'method=preemptive_auth, clientmac=%s, session_start=%s, session_end=%s\n' "$MF" "$MAUTH" "$MEND" >"$CPD_NDSLOG_DIR/binauthlog.log"
 printf '%s=%s\n' "$(printf '%s' "$MF" | base64 | tr -d '=')" "$MEND" >"$CPD_NDSLOG_DIR/authlog.log"
 r12a=$(row "$(NDS_RUNNING=1 call overview dashboard)" "$MF")
-ck "A12-1 免认证客户端认证时间=接入时刻" "\"authTime\":\"$MAUTHFMT\"" "$r12a"
+ck "A12-1 binauthlog 清空后认证时间仍=锚点−会话时长" "\"authTime\":\"$M_STARTFMT\"" "$r12a"
 ck "A12-1 免认证客户端到期时间=锚点" "\"expires\":\"$MENDFMT\"" "$r12a"
 
-# 场景2：会话到期被踢(timeout_deauth)→免认证自动重连(preemptive_auth)+authlog换到期
-# → 锚点变成新到期，反查命中重连那条，认证/到期整对换新到重连时刻
+# 场景2：会话到期被踢→免认证自动重连，authlog 锚点换成新到期 REND
+# → 认证时间 = REND−1440分 = REAUTH，到期 = REND，整对换新
 REAUTH=$((NOW - 60))
 REND=$((REAUTH + 86400))
 REAUTHFMT=$(date -d "@$REAUTH" '+%Y-%m-%d %H:%M' 2>/dev/null)
 RENDFMT=$(date -d "@$REND" '+%Y-%m-%d %H:%M' 2>/dev/null)
-printf 'method=timeout_deauth, clientmac=%s, session_start=%s, session_end=%s\n' "$MF" "$MAUTH" "$NOW" >>"$CPD_NDSLOG_DIR/binauthlog.log"
-printf 'method=preemptive_auth, clientmac=%s, session_start=%s, session_end=%s\n' "$MF" "$REAUTH" "$REND" >>"$CPD_NDSLOG_DIR/binauthlog.log"
 printf '%s=%s\n' "$(printf '%s' "$MF" | base64 | tr -d '=')" "$REND" >"$CPD_NDSLOG_DIR/authlog.log"
 r12b=$(row "$(NDS_RUNNING=1 call overview dashboard)" "$MF")
 ck "A12-2 到期重连后认证时间=重连时刻" "\"authTime\":\"$REAUTHFMT\"" "$r12b"
