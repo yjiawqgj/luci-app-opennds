@@ -107,6 +107,8 @@ return view.extend({
 			flowEnabled: false,
 			restorePortal: { configured: false, name: '', kind: '', path: '' },
 			retainEnabled: 'default', retainPath: '',
+			maxPageSize: '',
+			keepOnUninstall: true,
 			snapshot: null
 		};
 		var body = E('div', { 'class': 'cpd-page' }, [
@@ -114,6 +116,7 @@ return view.extend({
 		]);
 		var portalBox, fupBox, ifaceBox, switchBtn, switchLabel, fupOffHint, restoreUploaded;
 		var retainSelect, retainPathBox, retainPathInput;
+		var maxPageSizeInput, keepBtn, keepLabel;
 		var basicPanel, advancedPanel, modeBtns = {};
 		var quotaBox, quotaHint, quotaInputs = {};
 
@@ -311,6 +314,22 @@ return view.extend({
 			sec2.appendChild(fupBox);
 			advancedPanel.appendChild(sec2);
 
+			/* 最大页面限制：限制输出门户页面大小，超出截断。
+			 * 真机写 openNDS 的 max_page_size；留空=删键=回落官方默认 10240。 */
+			var msec = CPD.section(_('最大页面限制'), 'Max Page Size');
+			msec.appendChild(E('p', { 'class': 'cpd-note' },
+				_('限制输出门户页面大小，超出将会被截断。')));
+			msec.appendChild(E('div', { 'class': 'cpd-ctlrow' }, [
+				maxPageSizeInput = E('input', {
+					'type': 'number', 'min': '1', 'step': '1', 'inputmode': 'numeric',
+					'class': 'cpd-num', 'placeholder': '10240',
+					'title': _('留空表示使用 openNDS 默认'),
+					'input': function () { state.maxPageSize = maxPageSizeInput.value; }
+				}),
+				E('span', { 'class': 'unit' }, 'B')
+			]));
+			advancedPanel.appendChild(msec);
+
 			/* 恢复门户：漏恢复客户端重连放行时执行的自定义门户脚本（.sh） */
 			var rsec = CPD.section(_('恢复门户'), 'Restore Portal');
 			rsec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' }, [
@@ -389,6 +408,24 @@ return view.extend({
 			]));
 			advancedPanel.appendChild(rsec);
 
+			/* 插件相关：卸载 LuCI 插件时是否保留它自己产生的文件（上传门户、日志、设置）。
+			 * 默认开=保留。只暂存，不即时生效，保存并应用 commit 后才真正落盘；
+			 * 卸载脚本 prerm 读这个键决定保留还是清理。 */
+			var ksec = CPD.section(_('插件相关'), 'Plugin Data');
+			ksec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' },
+				_('卸载插件时是否保留由插件产生的相关文件，例如：上传的门户、日志、设置等。')));
+			keepBtn = CPD.switchBtn(true, _('卸载插件时保留文件开关'), function (v) {
+				state.keepOnUninstall = v;
+				renderKeep();
+			});
+			keepLabel = E('span', { 'style': 'font-size:13px;font-weight:600' }, '');
+			ksec.appendChild(E('div', {
+				'style': 'display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap'
+			}, [keepBtn, keepLabel]));
+			advancedPanel.appendChild(ksec);
+			state._keepBtn = keepBtn;
+			state._keepLabel = keepLabel;
+
 			/* 网络接口 */
 			var sec3 = CPD.section(_('网络接口'), 'Network Interface');
 			sec3.appendChild(E('p', { 'class': 'cpd-warnline' },
@@ -408,6 +445,16 @@ return view.extend({
 			if (knob && knob.style) knob.style.transform = on ? 'translateX(20px)' : 'none';
 			label.textContent = on ? _('已开启') : _('已关闭');
 			label.style.color = on ? '#2e7d4f' : '';
+		}
+
+		function renderKeep() {
+			if (!keepBtn) return;
+			var on = !!state.keepOnUninstall;
+			keepBtn.setAttribute('aria-checked', on ? 'true' : 'false');
+			if (keepLabel) {
+				keepLabel.textContent = on ? _('已开启') : _('已关闭');
+				keepLabel.style.color = on ? '#2e7d4f' : '';
+			}
 		}
 
 		/* ---------- 默认门户 ---------- */
@@ -962,6 +1009,12 @@ return view.extend({
 			/* 系统重启认证保留：开启写外接存储路径；默认写空串=删键=回 /tmp 内存 */
 			jobs.push(CPD.stageUci('opennds', '@opennds[0]', 'log_mountpoint', 'opt',
 				state.retainEnabled === 'on' ? String(state.retainPath).trim() : ''));
+			/* 最大页面限制：留空=删键=回落 openNDS 默认 10240 */
+			jobs.push(CPD.stageUci('opennds', '@opennds[0]', 'max_page_size', 'opt',
+				String(state.maxPageSize == null ? '' : state.maxPageSize).trim()));
+			/* 卸载插件保留开关：默认开=1；关=0。卸载脚本 prerm 读此键决定清/留。 */
+			jobs.push(CPD.stageUci('zone_detect', 'main', 'keep_on_uninstall', 'opt',
+				state.keepOnUninstall ? '1' : '0'));
 			return Promise.all(jobs).then(function () {
 				state.snapshot = snapshot();
 			});
@@ -975,7 +1028,8 @@ return view.extend({
 				upAction: state.upAction, upRate: state.upRate,
 				downAction: state.downAction, downRate: state.downRate,
 				fupEnabled: state.fupEnabled,
-				retainEnabled: state.retainEnabled, retainPath: state.retainPath
+				retainEnabled: state.retainEnabled, retainPath: state.retainPath,
+				maxPageSize: state.maxPageSize, keepOnUninstall: state.keepOnUninstall
 			};
 		}
 
@@ -1077,6 +1131,11 @@ return view.extend({
 				var rt = j.retain || {};
 				state.retainEnabled = (rt.enabled === 'on') ? 'on' : 'default';
 				state.retainPath = rt.path || '';
+				/* 最大页面限制：后端读 openNDS 键，空=用默认 */
+				state.maxPageSize = (j.maxPageSize != null) ? String(j.maxPageSize) : '';
+				/* 卸载保留开关：后端读 zone_detect.keep_on_uninstall，缺键=默认开 */
+				state.keepOnUninstall = (j.keepOnUninstall !== 0 && j.keepOnUninstall !== false
+					&& j.keepOnUninstall !== '0');
 				var c = j.client || {};
 				ALL_NUM_FIELDS.forEach(function (fd) {
 					/* 配置没有这个键或是空的：留空，由 openNDS 用官方默认。 */
@@ -1094,6 +1153,8 @@ return view.extend({
 				renderPortalTabs();
 				renderRestore();
 				renderRetain();
+				if (maxPageSizeInput) maxPageSizeInput.value = state.maxPageSize;
+				renderKeep();
 				renderFupSwitch();
 				renderIfaces();
 				renderMode();

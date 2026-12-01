@@ -145,7 +145,11 @@ cpd_auto_restore() {
 	# 判定已完成（只凭账本），这里尽力放行即可，不看 ndsctl 返回值：
 	# 客户端若已被后端 preemptive 放行，ndsctl auth 返回 No 是正常的，
 	# 不能再据此退回验证主题——否则就出现"能上网却显示验证主题"。
-	do_ndsctl auth "$clientmac" "$mins"
+	# 末尾第 8 个参数带 custom 标记 cpd_auto_restore（中间 4 个空参数占位，
+	# 让限速/配额跟随全局）。事件记录脚本据此把本次 ndsctl_auth 识别为
+	# 「接续认证」，与手动执行命令的 ndsctl_auth 区分开。该标记只写日志、
+	# 不参与认证判定。
+	do_ndsctl auth "$clientmac" "$mins" "" "" "" "" "cpd_auto_restore"
 	zone_debug "auto-restored $clientmac (${mins} min left), ndsstatus=$ndsstatus, show restore portal"
 	# 放行在前、展示在后：先 ndsctl auth 放行，再执行恢复门户脚本展示页面。
 	# 门户脚本由设置页上传（.sh，执行时输出完整 HTML）；没上传则用极简 OK 页兜底。

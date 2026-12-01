@@ -53,6 +53,12 @@
     "action": { "type": "view", "path": "opennds_manager/router" },
     "depends": { "acl": [ "luci-app-opennds-manager" ] }
   },
+  "admin/services/opennds-manager/log": {
+    "title": "日志",
+    "order": 78,
+    "action": { "type": "view", "path": "opennds_manager/log" },
+    "depends": { "acl": [ "luci-app-opennds-manager" ] }
+  },
   "admin/services/opennds-manager/settings": {
     "title": "设置",
     "order": 80,

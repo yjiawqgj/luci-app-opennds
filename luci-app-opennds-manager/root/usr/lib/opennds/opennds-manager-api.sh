@@ -323,6 +323,9 @@ service_restart() {
 	SR_RESTARTED=0
 	nds_running || return 0
 	SR_RESTARTED=1
+	# 记录一次后端重启操作（来源=操作）；关闭期间的 shutdown_deauth 由
+	# custombinauth 回调单独记「后端关闭」，两者互补。
+	cpd_log_event '操作' '重启' '—' '—' '—' '—'
 	"$NDS_INIT" stop 9>&- >/dev/null 2>&1
 	local i=0
 	while nds_running && [ "$i" -lt "${CPD_STOP_WAIT:-45}" ]; do
@@ -1928,6 +1931,7 @@ ov_run_set() {
 	printf '{"ok":1,"busy":1,"done":0,"target":%s,"running":%s,"phase":"starting","pid":0,"ts":%s}\n' \
 		"$want" "$now" "$ts" >"$CPD_RUN_STATE" 2>/dev/null
 	( sh "$SELF_PATH" run_worker "$want" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+	cpd_log_event '操作' "$([ "$want" = '1' ] && printf '运行' || printf '关闭')" '—' '—' '—' '—'
 	printf '{"ok":1,"busy":1,"target":%s}\n' "$want"
 }
 
@@ -2018,6 +2022,18 @@ ov_client_action() { # $1=action $2=mac
 	mac_valid "$mac" || out_err 'MAC 格式不正确'
 	local lm e
 	lm=$(mac_lower "$mac")
+	# 操作事件名（记录用户点了什么，来源=操作）
+	local _ev='' _peer
+	case "$action" in
+		preauth)   _ev='加入自动认证' ;;
+		unpreauth) _ev='解除自动认证' ;;
+		deauth)    _ev='解除认证' ;;
+		trust)     _ev='加入信任' ;;
+		untrust)   _ev='解除信任' ;;
+		block)     _ev='拉黑' ;;
+		unblock)   _ev='解除拉黑' ;;
+	esac
+	_peer=$(cpd_log_peer "$lm")
 
 	# preauth / trust 入口先查黑名单，命中不写任何配置
 	if [ "$action" = 'preauth' ] || [ "$action" = 'trust' ]; then
@@ -2038,6 +2054,7 @@ ov_client_action() { # $1=action $2=mac
 				uci commit opennds || out_err '写入配置失败'
 				remove_preauth_queue "$lm"
 			fi
+			cpd_log_event '操作' "$_ev" "$lm" $_peer '—'
 			printf '{"ok":1,"immediate":1}\n'
 			return 0
 			;;
@@ -2065,6 +2082,7 @@ ov_client_action() { # $1=action $2=mac
 		# ④ 重启并等就绪（fw 规则要按新名单重新加载）
 		local ready=1
 		service_restart || ready=0
+		cpd_log_event '操作' "$_ev" "$lm" $_peer '—'
 		printf '{"ok":1,"immediate":1,"restarted":%s,"ready":%s}\n' "$SR_RESTARTED" "$ready"
 		return 0
 		;;
@@ -2124,6 +2142,7 @@ ov_client_action() { # $1=action $2=mac
 			printf '{"ok":1,"staged":1}\n'
 			;;
 	esac
+	cpd_log_event '操作' "$_ev" "$lm" $_peer '—'
 }
 
 # $1=stage|apply —— stage 只写 uci 增量（等 openwrt「保存并应用」），apply 才 commit + 重启
@@ -5442,10 +5461,18 @@ EOF2
 		'' | /tmp | /tmp/*) ;;
 		*) retain_en='on'; retain_path="$retain_mp" ;;
 	esac
-	printf '{"ok":1,"enabled":%s,"portals":{%s},"fupEnabled":%s,"fupCommitted":%s,"fup":{"upAction":"%s","upRate":%s,"downAction":"%s","downRate":%s},"client":{%s},"flowEnabled":%s,"restorePortal":{"configured":%s,"name":"%s","kind":"%s","path":"%s"},"retain":{"enabled":"%s","path":"%s"},"iface":"%s","device":"%s","ifaces":[%s]}\n' \
+	# 最大页面限制：openNDS 真机键，空=用官方默认
+	local max_page_size
+	max_page_size=$(uci_val 'opennds.@opennds[0].max_page_size' '')
+	# 卸载插件保留开关：zone_detect 自有键，缺键默认 1（保留）
+	local keep_on_uninstall
+	keep_on_uninstall=$(uci_val 'zone_detect.main.keep_on_uninstall' '1')
+	case "$keep_on_uninstall" in 1) ;; *) keep_on_uninstall=0 ;; esac
+	printf '{"ok":1,"enabled":%s,"portals":{%s},"fupEnabled":%s,"fupCommitted":%s,"fup":{"upAction":"%s","upRate":%s,"downAction":"%s","downRate":%s},"client":{%s},"flowEnabled":%s,"restorePortal":{"configured":%s,"name":"%s","kind":"%s","path":"%s"},"retain":{"enabled":"%s","path":"%s"},"maxPageSize":"%s","keepOnUninstall":%s,"iface":"%s","device":"%s","ifaces":[%s]}\n' \
 		"$(nds_enabled)" "$pj" "$fup_en" "$fup_com" "$upa" "$upr" "$dwa" "$dwr" \
 		"$clj" "$flow_en" "$rp_conf" "$(json_escape "$rp_name")" "$rp_kind" "$(json_escape "$rp_entry")" \
 		"$retain_en" "$(json_escape "$retain_path")" \
+		"$(json_escape "$max_page_size")" "$keep_on_uninstall" \
 		"$(json_escape "$ifc")" "$(json_escape "$dev")" "$ij"
 }
 
@@ -5744,6 +5771,108 @@ poll_set() { # $1=秒数
 	case "$1" in 0 | 2 | 5 | 10 | 15) ;; *) out_err '自动刷新间隔只能是 关闭/2/5/10/15 秒' ;; esac
 	printf '%s\n' "$1" >"$POLL_CONF" 2>/dev/null || out_err '保存轮询设置失败'
 	printf '{"ok":1,"interval":%s}\n' "$1"
+}
+
+# ============================================================
+# 日志页（结构化事件日志）
+# 事件由 /usr/lib/opennds/cpd_event_logger.sh（custombinauth）与几个
+# 前端操作入口写入；本页只负责读取 / 改保存位置（含迁移）/ 清空。
+# 日志文件：<log_path>/cpd-events.log，log_path 存 zone_detect.main.log_path，
+# 空或 /tmp = /tmp（内存盘，重启清空）。
+# ============================================================
+LOG_FILE_NAME='cpd-events.log'
+log_path_val() { # 空=/tmp 默认
+	local p
+	p=$(uci_val 'zone_detect.main.log_path' '')
+	[ -n "$p" ] || p='/tmp'
+	printf '%s' "$p"
+}
+log_file_val() { printf '%s/%s' "$(log_path_val)" "$LOG_FILE_NAME"; }
+
+log_status() {
+	local path file lines='' sep='' ln retain_mp retain_cfg=0
+	path=$(log_path_val)
+	file=$(log_file_val)
+	retain_mp=$(uci_val 'opennds.@opennds[0].log_mountpoint' '')
+	case "$retain_mp" in '' | /tmp | /tmp/*) retain_cfg=0 ;; *) retain_cfg=1 ;; esac
+	if [ -f "$file" ]; then
+		while IFS= read -r ln; do
+			[ -n "$ln" ] || continue
+			lines="$lines$sep\"$(json_escape "$ln")\""
+			sep=','
+		done < "$file"
+	fi
+	printf '{"ok":1,"path":"%s","file":"%s","retainConfigured":%s,"lines":[%s]}\n' \
+		"$(json_escape "$(uci_val 'zone_detect.main.log_path' '')")" \
+		"$(json_escape "$file")" "$retain_cfg" "$lines"
+}
+
+log_set_path() { # $1=新路径（空=/tmp）
+	local new="$1" old old_file new_file n=0
+	[ "$new" = '/' ] && out_err '保存位置不能是根目录'
+	case "$new" in '' | /tmp | /tmp/*) ;; /*) ;; *) out_err '请填写绝对路径，例如 /mnt/sda1' ;; esac
+	old=$(log_path_val)
+	old_file=$(log_file_val)
+	[ "$new" = '/tmp' ] && new=''   # 默认存空串
+	# 写 UCI（zone_detect.main 由其它页面保证存在；这里 ensure 一下）
+	uci -q get zone_detect.main >/dev/null 2>&1 || uci -q add zone_detect main >/dev/null 2>&1
+	if [ -n "$new" ]; then
+		uci_w set "zone_detect.main.log_path=$new" 2>/dev/null || { uci_w commit zone_detect >/dev/null 2>&1; uci_w set "zone_detect.main.log_path=$new" 2>/dev/null || sys_stage_fail; }
+	else
+		uci_w delete 'zone_detect.main.log_path' 2>/dev/null || true
+	fi
+	uci_w commit zone_detect >/dev/null 2>&1 || sys_stage_fail
+	# 迁移已有日志：旧文件存在且新旧不同才挪，不清空、不重建
+	new_file="$( [ -n "$new" ] && printf '%s/%s' "$new" "$LOG_FILE_NAME" || printf '/tmp/%s' "$LOG_FILE_NAME")"
+	if [ "$old_file" != "$new_file" ] && [ -f "$old_file" ]; then
+		n=$(wc -l < "$old_file" 2>/dev/null)
+		case "$n" in '' | *[!0-9]*) n=0 ;; esac
+		mkdir -p "$(dirname "$new_file")" 2>/dev/null || true
+		cat "$old_file" > "$new_file" 2>/dev/null && rm -f "$old_file" 2>/dev/null
+	fi
+	printf '{"ok":1,"path":"%s","moved":%s}\n' "$(json_escape "$(uci_val 'zone_detect.main.log_path' '')")" "$n"
+}
+
+log_clear() {
+	local file
+	file=$(log_file_val)
+	: > "$file" 2>/dev/null || out_err '清空日志失败'
+	printf '{"ok":1}\n'
+}
+
+# 前端操作写事件行：cpd_log_event 来源 事件 MAC IP 连接点 备注
+# 供运行/关闭/重启、拉黑/信任、解除认证等前端操作调用。只追加，不影响主流程。
+cpd_log_event() {
+	local src="$1" ev="$2" mac="$3" ip="$4" zone="$5" note="$6"
+	local file n
+	file=$(log_file_val)
+	mkdir -p "$(dirname "$file")" 2>/dev/null || return 0
+	printf '%s|%s|%s|%s|%s|%s|%s\n' \
+		"$(date '+%Y-%m-%d %H:%M:%S')" "$src" "$ev" \
+		"${mac:--}" "${ip:--}" "${zone:--}" "${note:--}" >> "$file" 2>/dev/null || return 0
+	n=$(wc -l < "$file" 2>/dev/null)
+	case "$n" in '' | *[!0-9]*) return 0 ;; esac
+	if [ "$n" -gt 1000 ]; then
+		local tmp="$file.tmp.$$"
+		tail -n 1000 "$file" > "$tmp" 2>/dev/null && mv "$tmp" "$file" 2>/dev/null
+	fi
+}
+
+# 由 MAC 查 IP / 连接点：优先 DHCP 租约，其次 ndsctl json
+cpd_log_peer() { # $1=mac，输出 "IP 连接点"
+	local mac="$1" ip='' zone='' line
+	line=$(grep -iF "$mac" /tmp/dhcp.leases 2>/dev/null | head -n 1)
+	[ -n "$line" ] && ip=$(printf '%s' "$line" | awk '{print $3}')
+	if command -v ndsctl >/dev/null 2>&1; then
+		# 加超时保护：binauth 回调与操作入口可能并发，ndsctl 拿锁失败时
+		# 不能拖住主流程；拿不到连接点就留空，不影响事件记录。
+		if command -v timeout >/dev/null 2>&1; then
+			zone=$(timeout 3 ndsctl json "$mac" 2>/dev/null | sed -n 's/.*"clientif"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+		else
+			zone=$(ndsctl json "$mac" 2>/dev/null | sed -n 's/.*"clientif"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+		fi
+	fi
+	printf '%s %s' "${ip:--}" "${zone:--}"
 }
 
 st_rate_val() { # $1=动作 $2=速率 $3=结果变量名（直接调用，out_err 退出才有效）
@@ -6715,6 +6844,17 @@ case "$PAGE" in
 			get) poll_get ;;
 			set) poll_set "$1" ;;
 			*) out_err "poll：未知子命令 $SUB" ;;
+		esac
+		;;
+	log)
+		[ $# -ge 2 ] || out_err 'log：缺少子命令'
+		SUB="$2"
+		shift 2
+		case "$SUB" in
+			status) log_status ;;
+			set_path) log_set_path "$1" ;;
+			clear) log_clear ;;
+			*) out_err "log：未知子命令 $SUB" ;;
 		esac
 		;;
 	sys)

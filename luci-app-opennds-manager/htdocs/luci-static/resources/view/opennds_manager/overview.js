@@ -42,6 +42,13 @@ var CSS = '\
 .ovd-ctrl-text.off{color:#657585}\
 .ovd-ctrl-text.run-off{color:#c94848}\
 .ovd-ctrl-text.busy{color:#c07a0c}\
+.ovd-status-scroll{width:190px;overflow:hidden;white-space:nowrap;flex:none}\
+.ovd-ctrl-text.busy.hint-long{display:inline-flex;white-space:nowrap;font-size:14px;font-weight:500;letter-spacing:0;color:#c07a0c}\
+.ovd-marquee-seg{display:inline-block;white-space:nowrap;padding-right:60px}\
+.ovd-ctrl-text.busy.hint-long.entering{animation:ovd-marquee-in 3.7s linear}\
+.ovd-ctrl-text.busy.hint-long.looping{animation:ovd-marquee 16s linear infinite}\
+@keyframes ovd-marquee-in{0%{transform:translateX(190px)}100%{transform:translateX(0)}}\
+@keyframes ovd-marquee{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}\
 .ovd-ctrl-text.pending{color:#9aa6b2}\
 .ovd-ctrl-op{height:24px;margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px}\
 .ovd-mini-btn{font-family:inherit;font-size:11px;color:#222a31;background:#fff;border:1px solid #d7dde3;border-radius:4px;height:24px;padding:0 8px;cursor:pointer}\
@@ -247,12 +254,41 @@ return view.extend({
 		var transitionTs = 0;
 		function transitionSet(want) {
 			transitionTs = Date.now();
+			clearCloseHintTimer();
 			try { sessionStorage.setItem(TRANS_KEY, want + '|' + transitionTs); } catch (e) {}
 		}
 		function transitionClear() {
 			transition = null;
 			transitionTs = 0;
+			clearCloseHintTimer();
 			try { sessionStorage.removeItem(TRANS_KEY); } catch (e) {}
+		}
+		/* 关闭方向：满 5 秒还没确认关掉，把「正在关闭」换成提示语，
+		 * 免得用户反复点。过渡结束/转向时清掉定时器。 */
+		var closeHintTimer = null;
+		var closeEnterTimer = null;
+		var closeHinted = false;
+		function clearCloseHintTimer() {
+			if (closeHintTimer) { window.clearTimeout(closeHintTimer); closeHintTimer = null; }
+			if (closeEnterTimer) { window.clearTimeout(closeEnterTimer); closeEnterTimer = null; }
+			closeHinted = false;
+		}
+		/* 跑马灯：往状态文字容器里放两份相同提示，中间用 CSS 的段间距隔开。
+		 * 首次先从右侧滑入（entering），结束后切无缝循环（looping）——
+		 * 同一时刻只有一个动画控制 transform，避免两个动画抢同一属性。 */
+		var CLOSE_HINT_MSG = _('如果一直显示正在关闭请不要重复点击开关，可以刷新页面查看状态，也可以继续其它操作，或者等待自行关闭。');
+		function setCloseHintMarquee(el) {
+			/* 幂等：已经是跑马灯（有两段）就不重建，免得轮询刷新时动画反复重启 */
+			if (el.querySelector && el.querySelector('.ovd-marquee-seg')) return;
+			el.textContent = '';
+			el.appendChild(E('span', { 'class': 'ovd-marquee-seg' }, CLOSE_HINT_MSG));
+			el.appendChild(E('span', { 'class': 'ovd-marquee-seg' }, CLOSE_HINT_MSG));
+			el.className = 'ovd-ctrl-text busy hint-long entering';
+			closeEnterTimer = window.setTimeout(function () {
+				closeEnterTimer = null;
+				el.classList.remove('entering');
+				el.classList.add('looping');
+			}, 3700);
 		}
 		var transition = transitionRead(); // 'off' | 'on' | null
 		/* 刷新回来时把时间戳也读出来，页面存活期间同样能判超时 */
@@ -569,10 +605,31 @@ return view.extend({
 				restartBtn.disabled = true;
 				var closing = (transition === 'off');
 				statusDot.className = 'ovd-dot busy';
-				statusText.className = 'ovd-ctrl-text busy';
-				statusText.textContent = closing ? _('正在关闭') : _('正在启动');
 				runSwitch.className = 'ovd-switch busy' + (closing ? ' off' : '');
 				runSwitch.setAttribute('aria-checked', closing ? 'false' : 'true');
+				if (closing) {
+					/* 前 5 秒照常显示「正在关闭」；满 5 秒仍未关掉，状态文字
+					 * 本身换成提示语。按本次过渡的开始时间戳算，刷新回来也不会
+					 * 从头再等 5 秒。 */
+					if (closeHinted) {
+						setCloseHintMarquee(statusText);
+					} else {
+						statusText.className = 'ovd-ctrl-text busy';
+						statusText.textContent = _('正在关闭');
+						if (!closeHintTimer) {
+							var elapsed = transitionTs ? (Date.now() - transitionTs) : 0;
+							closeHintTimer = window.setTimeout(function () {
+								closeHintTimer = null;
+								if (transition !== 'off') return;
+								closeHinted = true;
+								setCloseHintMarquee(statusText);
+							}, Math.max(0, 5000 - elapsed));
+						}
+					}
+				} else {
+					statusText.className = 'ovd-ctrl-text busy';
+					statusText.textContent = _('正在启动');
+				}
 				return;
 			}
 			runSwitch.className = 'ovd-switch';
@@ -1860,7 +1917,12 @@ return view.extend({
 				E('div', { 'class': 'ovd-ctrl' }, [
 					E('div', { 'class': 'ovd-ctrl-name' }, _('运行状态')),
 					E('div', { 'class': 'ovd-ctrl-head' }, [
-						E('div', { 'class': 'ovd-ctrl-title' }, [statusDot, statusText]),
+						E('div', { 'class': 'ovd-ctrl-title' }, [
+							statusDot,
+							/* 状态文字固定宽度容器：正常文字照常显示；关闭提示是长句，
+							 * 在里面原地滚动，不换行、不撑宽，开关按钮始终在右上角。 */
+							E('span', { 'class': 'ovd-status-scroll' }, statusText)
+						]),
 						runSwitch
 					]),
 					E('div', { 'class': 'ovd-ctrl-op' }, [

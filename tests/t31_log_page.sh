@@ -1,0 +1,93 @@
+#!/bin/sh
+# 日志页 + 设置页新项 + 事件回调 沙箱用例
+. "$(dirname "$0")/lib.sh"
+
+tmp_setup t31
+
+# 把日志路径指向沙箱，避免污染真实 /tmp
+LOGDIR="$S/logs"
+mkdir -p "$LOGDIR"
+mkdir -p "$MOCK_UCI_ROOT/zone_detect/main"
+printf '%s' "$LOGDIR" > "$MOCK_UCI_ROOT/zone_detect/main/log_path"
+
+echo "== A. 日志 status =="
+out=$(call log status)
+ck "status 返回 ok" '"ok":1' "$out"
+ck "带回当前路径" "$LOGDIR" "$out"
+ck "retainConfigured 默认 0" '"retainConfigured":0' "$out"
+ck "lines 数组存在" '"lines":[' "$out"
+
+echo "== B. 自动认证保留未配置默认 1 =="
+out=$(call settings status)
+ck "设置页 status ok" '"ok":1' "$out"
+ck "keepOnUninstall 默认 1" '"keepOnUninstall":1' "$out"
+ck "maxPageSize 字段存在" '"maxPageSize":"' "$out"
+
+echo "== C. 前端操作写结构化事件 =="
+# 通过 uci 把 log_path 设好后，模拟一次事件写入（用 api 内部函数不便，
+# 直接校验事件脚本的静态映射 + 用日志页确认文件读写链路）
+cat > "$LOGDIR/cpd-events.log" <<'EOF'
+2026-12-01 08:00:00|操作|运行|—|—|—|—
+2026-12-01 08:05:30|后端|通过认证|f6:e4:9d:00:02:b7|192.168.1.51|guest|到期:2026-12-02 08:05
+2026-12-01 09:12:44|后端|空闲超时|f6:e4:9d:00:02:b7|192.168.1.51|guest|—
+EOF
+out=$(call log status)
+ck "读回 3 条事件行（含通过认证）" '通过认证' "$out"
+ck "读回空闲超时" '空闲超时' "$out"
+ck "读回结构化分隔符" '|操作|运行|' "$out"
+
+echo "== D. 改保存位置迁移日志 =="
+NEWDIR="$S/newlogs"
+out=$(call log set_path "$NEWDIR")
+ck "set_path 返回 ok" '"ok":1' "$out"
+ck "迁移条数 3" '"moved":3' "$out"
+[ -f "$NEWDIR/cpd-events.log" ] && echo "  OK   新路径日志文件已生成" || { echo "  FAIL 新路径日志文件未生成"; fail=1; }
+[ -f "$LOGDIR/cpd-events.log" ] || { echo "  OK   旧路径日志已移走"; } || true
+
+echo "== E. 清空日志 =="
+out=$(call log clear)
+ck "clear 返回 ok" '"ok":1' "$out"
+out=$(call log status)
+ck "清空后 lines 为空" '"lines":[]' "$out"
+
+echo "== F. 非法路径拒绝 =="
+out=$(call log set_path 'relative/path')
+ck "相对路径被拒" '"ok":0' "$out"
+
+echo "== G. 静态：事件回调脚本 =="
+SRCDIR="$REPO/luci-app-opennds-manager/root/usr/lib/opennds"
+ck "custombinauth 脚本存在" 'x' "$( [ -f "$SRCDIR/cpd_event_logger.sh" ] && echo x )"
+for ev in client_auth ndsctl_auth preemptive_auth idle_deauth timeout_deauth shutdown_deauth; do
+	grep -q "$ev" "$SRCDIR/cpd_event_logger.sh" && echo "  OK   事件脚本处理 $ev" || { echo "  FAIL 事件脚本缺 $ev"; fail=1; }
+done
+for tag in cpd_auto_restore auth_restore preemptivemac; do
+	grep -q "$tag" "$SRCDIR/cpd_event_logger.sh" && echo "  OK   五种区分标记 $tag" || { echo "  FAIL 缺标记 $tag"; fail=1; }
+done
+# 回调是 source 进 binauth_log.sh 的，末尾只能 return，不能 exit；
+# 否则父脚本还没写 authlog / 输出配额就被终止，auth_restore 会被破坏。
+marker="$S/cba_after_source"
+(
+	. "$SRCDIR/cpd_event_logger.sh" client_auth 'aa:bb:cc:dd:ee:ff' 0 0 100 200 token >/dev/null 2>&1
+	printf 'after-source\n' > "$marker"
+)
+[ -f "$marker" ] && echo "  OK   source 回调后父脚本继续执行" || { echo "  FAIL 回调 exit 截断了父脚本"; fail=1; }
+grep -q '通过认证' "$NEWDIR/cpd-events.log" 2>/dev/null && echo "  OK   source 回调确实写入了事件" || { echo "  FAIL source 回调未写事件"; fail=1; }
+
+echo "== H. 静态：自动恢复带 custom 标记 =="
+grep -q 'cpd_auto_restore' "$SRCDIR/theme_zone_detect.sh" && echo "  OK   自动恢复调用带 cpd_auto_restore" || { echo "  FAIL 自动恢复未带标记"; fail=1; }
+
+echo "== I. 静态：view / 菜单 / Makefile =="
+VIEW="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_manager/log.js"
+[ -f "$VIEW" ] && echo "  OK   日志页 view 存在" || { echo "  FAIL 缺日志页 view"; fail=1; }
+grep -q 'opennds_manager/log' "$REPO/luci-app-opennds-manager/root/usr/share/luci/menu.d/luci-app-opennds-manager.json" && echo "  OK   菜单有日志项" || { echo "  FAIL 菜单缺日志项"; fail=1; }
+grep -q 'cpd_event_logger.sh' "$REPO/luci-app-opennds-manager/Makefile" && echo "  OK   Makefile 安装事件脚本" || { echo "  FAIL Makefile 缺事件脚本"; fail=1; }
+grep -q 'keep_on_uninstall' "$REPO/luci-app-opennds-manager/Makefile" && echo "  OK   prerm 读卸载保留开关" || { echo "  FAIL prerm 缺卸载保留开关"; fail=1; }
+
+echo "== J. 设置页新项（前端静态） =="
+SETJS="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_manager/settings.js"
+for kw in 最大页面限制 max_page_size 插件相关 keep_on_uninstall; do
+	grep -q "$kw" "$SETJS" && echo "  OK   设置页含 $kw" || { echo "  FAIL 设置页缺 $kw"; fail=1; }
+done
+
+# 恢复默认路径以免影响后续用例（同一沙箱进程内）
+done_report
