@@ -1922,11 +1922,14 @@ ov_run_set() {
 	# 只有上一轮的执行者还活着才算真忙。残留的 done:0（worker 已被会话
 	# 过期等中断）必须重新派发，否则点关闭会一直卡在旧目标上。
 	run_state_read
+	cpd_debug '开关请求' "want=$want busy=$RB_BUSY target=$RB_TARGET done=$RB_DONE 进程=$(nds_running && printf 1 || printf 0)"
 	if [ "$RB_BUSY" = '1' ]; then
+		cpd_debug '忙态拦截' "上一轮 target=$RB_TARGET 仍在执行，未派发新 worker"
 		printf '{"ok":1,"busy":1,"target":"%s"}\n' "$RB_TARGET"
 		return 0
 	fi
 	nds_running && now=1
+	cpd_debug '派发 worker' "want=$want 当前进程=$now"
 	ts=$(date +%s)
 	printf '{"ok":1,"busy":1,"done":0,"target":%s,"running":%s,"phase":"starting","pid":0,"ts":%s}\n' \
 		"$want" "$now" "$ts" >"$CPD_RUN_STATE" 2>/dev/null
@@ -5808,29 +5811,41 @@ log_status() {
 }
 
 log_set_path() { # $1=新路径（空=/tmp）
-	local new="$1" old old_file new_file n=0
+	# UCI 一律由前端 stageUci 暂存到 OpenWrt 右上角「未保存的配置」，
+	# 这里只做路径校验和日志迁移，绝不 uci set / commit。
+	local new="$1" old_file new_file n=0
 	[ "$new" = '/' ] && out_err '保存位置不能是根目录'
 	case "$new" in '' | /tmp | /tmp/*) ;; /*) ;; *) out_err '请填写绝对路径，例如 /mnt/sda1' ;; esac
-	old=$(log_path_val)
 	old_file=$(log_file_val)
 	[ "$new" = '/tmp' ] && new=''   # 默认存空串
-	# 写 UCI（zone_detect.main 由其它页面保证存在；这里 ensure 一下）
-	uci -q get zone_detect.main >/dev/null 2>&1 || uci -q add zone_detect main >/dev/null 2>&1
-	if [ -n "$new" ]; then
-		uci_w set "zone_detect.main.log_path=$new" 2>/dev/null || { uci_w commit zone_detect >/dev/null 2>&1; uci_w set "zone_detect.main.log_path=$new" 2>/dev/null || sys_stage_fail; }
-	else
-		uci_w delete 'zone_detect.main.log_path' 2>/dev/null || true
-	fi
-	uci_w commit zone_detect >/dev/null 2>&1 || sys_stage_fail
-	# 迁移已有日志：旧文件存在且新旧不同才挪，不清空、不重建
 	new_file="$( [ -n "$new" ] && printf '%s/%s' "$new" "$LOG_FILE_NAME" || printf '/tmp/%s' "$LOG_FILE_NAME")"
+	# 迁移：先复制到新位置、旧文件暂留。从点保存到点「保存并应用」之间
+	# 回调仍按旧 UCI 写日志，旧文件留着才不丢；应用后由 log_finish_migrate 收尾。
 	if [ "$old_file" != "$new_file" ] && [ -f "$old_file" ]; then
 		n=$(wc -l < "$old_file" 2>/dev/null)
 		case "$n" in '' | *[!0-9]*) n=0 ;; esac
 		mkdir -p "$(dirname "$new_file")" 2>/dev/null || true
-		cat "$old_file" > "$new_file" 2>/dev/null && rm -f "$old_file" 2>/dev/null
+		cat "$old_file" > "$new_file" 2>/dev/null
+		printf '%s' "$old_file" > "${CPD_ROOT:-/tmp}/cpd-log-migrate-old" 2>/dev/null
 	fi
-	printf '{"ok":1,"path":"%s","moved":%s}\n' "$(json_escape "$(uci_val 'zone_detect.main.log_path' '')")" "$n"
+	printf '{"ok":1,"path":"%s","moved":%s}\n' "$(json_escape "$new")" "$n"
+}
+
+# 保存并应用后收尾：UCI 已落盘，回调开始写新路径，此时把暂留的旧日志
+# 合并进新文件并删掉旧文件（窗口期若有新写入也不会丢）。
+log_finish_migrate() {
+	local oldf newf
+	local mark="${CPD_ROOT:-/tmp}/cpd-log-migrate-old"
+	[ -f "$mark" ] || return 0
+	oldf=$(cat "$mark" 2>/dev/null)
+	rm -f "$mark" 2>/dev/null
+	[ -n "$oldf" ] || return 0
+	newf=$(log_file_val)
+	[ "$oldf" != "$newf" ] || return 0
+	if [ -f "$oldf" ] && [ -s "$oldf" ]; then
+		cat "$oldf" >> "$newf" 2>/dev/null
+	fi
+	rm -f "$oldf" 2>/dev/null
 }
 
 log_clear() {
@@ -5854,6 +5869,26 @@ cpd_log_event() {
 	case "$n" in '' | *[!0-9]*) return 0 ;; esac
 	if [ "$n" -gt 1000 ]; then
 		local tmp="$file.tmp.$$"
+		tail -n 1000 "$file" > "$tmp" 2>/dev/null && mv "$tmp" "$file" 2>/dev/null
+	fi
+}
+
+# 临时调试日志：排查「关闭卡住 / 未能完全停止 / 关完反弹」用。
+# 写进同一个事件日志，来源标「调试」，事件字段=步骤名，备注字段=详情；
+# 日志页原有展示链路不用改就能看到。zone_detect.main.debug_log=0 可关掉。
+cpd_debug() { # $1=步骤 $2=详情
+	local on file n tmp
+	on=$(uci -q get 'zone_detect.main.debug_log' 2>/dev/null)
+	case "$on" in 0) return 0 ;; esac
+	file=$(log_file_val)
+	mkdir -p "$(dirname "$file")" 2>/dev/null || return 0
+	printf '%s|%s|%s|%s|%s|%s|%s\n' \
+		"$(date '+%Y-%m-%d %H:%M:%S')" '调试' "$1" '—' '—' '—' "$2" \
+		>> "$file" 2>/dev/null || return 0
+	n=$(wc -l < "$file" 2>/dev/null)
+	case "$n" in '' | *[!0-9]*) return 0 ;; esac
+	if [ "$n" -gt 1000 ]; then
+		tmp="$file.tmp.$$"
 		tail -n 1000 "$file" > "$tmp" 2>/dev/null && mv "$tmp" "$file" 2>/dev/null
 	fi
 }
@@ -6289,24 +6324,30 @@ stop_fully() {
 	local stable="${CPD_STOP_STABLE:-5}"
 	local lim="${CPD_STOP_WAIT:-45}"
 	while [ "$round" -lt "$max_round" ]; do
+		cpd_debug '停止轮次开始' "round=$round/$max_round stable=$stable wait=$lim 进程=$(nds_running && printf 1 || printf 0)"
 		"$NDS_INIT" stop 9>&- >/dev/null 2>&1
+		cpd_debug 'init stop 已调用' "round=$round"
 		i=0
 		while procd_has_instance && [ "$i" -lt 10 ]; do
 			procd_del_instance
 			sleep 1 2>/dev/null || sleep 1
 			i=$((i + 1))
 		done
+		cpd_debug 'procd 删除尝试' "round=$round 次数=$i 可信=$PROCD_QUERY_OK"
 		i=0
 		while nds_running && [ "$i" -lt "$lim" ]; do
 			sleep 1 2>/dev/null || sleep 1
 			i=$((i + 1))
 		done
+		cpd_debug '等待进程退出' "round=$round 等待秒=$i 仍在=$(nds_running && printf 1 || printf 0)"
 		# 实例已删还活着 = 孤儿进程；实例没删就杀，等于给 respawn 送新目标。
 		# 查询不可信时也别杀：沙箱只有 ubus 命令没有 ubusd。
 		procd_has_instance
 		has=$?
+		cpd_debug '实例判定' "round=$round has=$has 查询可信=$PROCD_QUERY_OK 进程=$(nds_running && printf 1 || printf 0)"
 		if nds_running && [ "$PROCD_QUERY_OK" = '1' ] && [ "$has" != '0' ]; then
 			log "openNDS 实例已删但进程仍在，强制结束进程"
+			cpd_debug '孤儿强杀' "round=$round pid=$(pidof opennds | tr '\n' ' ')"
 			kill $(pidof opennds) 2>/dev/null
 			sleep 1 2>/dev/null || sleep 1
 		fi
@@ -6317,10 +6358,12 @@ stop_fully() {
 			sleep 1 2>/dev/null || sleep 1
 			quiet=$((quiet + 1))
 		done
-		[ "$quiet" -ge "$stable" ] && break
+		cpd_debug '稳定确认' "round=$round quiet=$quiet/$stable"
+		[ "$quiet" -ge "$stable" ] && { cpd_debug '停止确认完成' "round=$round quiet=$quiet"; break; }
 		procd_del_instance
 		round=$((round + 1))
 	done
+	cpd_debug '停止流程结束' "round=$round 进程=$(nds_running && printf 1 || printf 0)"
 	"$LIBOPENNDS" delete_chains 9>&- >/dev/null 2>&1
 	return 0
 }
@@ -6375,16 +6418,19 @@ run_worker() {
 	if command -v flock >/dev/null 2>&1; then
 		mkdir -p "$(dirname "$CPD_RUN_LOCK")" 2>/dev/null
 		eval "exec 8>\"\$CPD_RUN_LOCK\"" 2>/dev/null || return 1
-		flock -n 8 2>/dev/null || return 1
+		flock -n 8 2>/dev/null || { cpd_debug 'worker 未拿到锁' "want=$want 已有 worker 在跑"; return 1; }
 	fi
 	nds_running && was=1
+	cpd_debug 'worker 开始' "want=$want was=$was pid=$$"
 	run_state_write "$want" 0 "$was" 'working'
 	if [ "$want" = '1' ]; then
 		toggle_exec 1
 	else
+		cpd_debug 'worker 停止开始' 'rounds=2 stable=3 wait=30'
 		CPD_STOP_ROUNDS=2 CPD_STOP_STABLE=3 CPD_STOP_WAIT=30 stop_fully
 	fi
 	nds_running && now=1
+	cpd_debug 'worker 收尾' "want=$want now=$now done=1"
 	run_state_write "$want" 1 "$now" 'done'
 	return 0
 }
@@ -6545,6 +6591,8 @@ session_apply_deauth() {
 sys_post_apply() {
 	local m lm was=0 now=0 ts fail='' nf=0 need=1 samode=''
 	nds_running && was=1
+	# 日志保存路径已随这次应用落盘：把迁移时暂留的旧日志收尾
+	log_finish_migrate
 	# 会话时长的立即应用要先处理（global 会改单独条目），再做配置摘要比较
 	samode=$(uci_get 'zone_detect.main.session_apply_mode')
 	session_apply_deauth "$samode"

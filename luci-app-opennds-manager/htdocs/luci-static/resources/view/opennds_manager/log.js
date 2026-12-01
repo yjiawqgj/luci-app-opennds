@@ -44,11 +44,10 @@ return view.extend({
 		var state = {
 			lines: [],       /* 原始结构化行字符串 */
 			path: '',        /* 当前保存位置，空=默认 /tmp */
-			retainConfigured: false,
-			saveTimer: null
+			retainConfigured: false
 		};
 		var body = E('div', { 'class': 'cpd-page' }, [E('style', {}, CSS)]);
-		var logBox, pathInput, saveWarn, retainWarn, saveHint;
+		var logBox, pathInput, saveWarn, retainWarn;
 
 		/* 事件 ←→ 行：结构化 7 段 */
 		function parseLine(s) {
@@ -65,12 +64,10 @@ return view.extend({
 		}
 		function lineEl(s) {
 			var o = parseLine(s);
-			var text = [o.src, o.ev].join(' · ');
-			var detail = [o.mac, o.ip, o.zone].filter(function (x) { return x && x !== '—'; }).join('  ');
-			if (detail) text += '  |  ' + detail;
-			if (o.note && o.note !== '—') text += '  |  ' + o.note;
+			/* 七个字段全部展示、统一用 | 分隔；空值也保留占位，列对齐。
+			 * 时间后面也带分隔符，避免和「来源」粘成 18:00:50操作 这样。 */
+			var text = [o.ts, o.src, o.ev, o.mac, o.ip, o.zone, o.note].join(' | ');
 			return E('div', { 'class': 'ln' + (levelOf(o.ev) ? ' ' + levelOf(o.ev) : '') }, [
-				E('span', { 'class': 'ts' }, o.ts),
 				E('span', { 'class': 'tx' }, text)
 			]);
 		}
@@ -93,25 +90,18 @@ return view.extend({
 			/* 系统重启认证保留已配置 → 隐藏第二条 */
 			retainWarn.style.display = state.retainConfigured ? 'none' : '';
 		}
-		function showSaveHint(text, kind) {
-			saveHint.textContent = text;
-			saveHint.className = 'savehint ' + (kind || '');
-			saveHint.style.display = '';
-			if (state.saveTimer) clearTimeout(state.saveTimer);
-			state.saveTimer = setTimeout(function () { saveHint.style.display = 'none'; }, 2600);
-		}
 		function savePath() {
 			var v = pathInput.value.trim();
+			/* 后端只校验+迁移日志，不写 UCI；路径交给 LuCI 暂存，
+			 * 由右上角「未保存的配置」和原生「保存并应用」统一落盘。 */
 			CPD.api('log', 'set_path', [v]).then(function (j) {
-				if (!j.ok) { showSaveHint(j.error || _('保存失败'), 'err'); return; }
-				state.path = j.path || '';
-				var moved = Number(j.moved || 0);
-				if (moved > 0) showSaveHint(_('已将 %s 条日志迁移到新位置').format(moved), 'ok');
-				else showSaveHint(_('保存位置已更新'), 'ok');
-				syncWarn();
-				return refresh();
+				if (!j.ok) throw { error: j.error || _('保存失败') };
+				return CPD.stageUci('zone_detect', 'main', 'log_path', 'opt', j.path || '');
+			}).then(function () {
+				/* 保留输入框里的暂存值，别被旧 UCI 值刷回去 */
+				return refresh(true);
 			}).catch(function (e) {
-				showSaveHint((e && e.error) || _('保存失败'), 'err');
+				CPD.toast(CPD.errText(e, _('保存失败')), 'err');
 			});
 		}
 		function doClear() {
@@ -126,13 +116,13 @@ return view.extend({
 			});
 		}
 
-		function refresh() {
+		function refresh(preservePath) {
 			return CPD.api('log', 'status').then(function (j) {
 				if (!j.ok) { CPD.toast(j.error || _('读取日志失败'), 'err'); return; }
 				state.lines = j.lines || [];
 				state.path = j.path || '';
 				state.retainConfigured = (j.retainConfigured === 1 || j.retainConfigured === true);
-				if (pathInput.value !== state.path) pathInput.value = state.path;
+				if (!preservePath && pathInput.value !== state.path) pathInput.value = state.path;
 				syncWarn();
 				renderAll();
 			}).catch(function (e) {
@@ -156,8 +146,7 @@ return view.extend({
 		});
 		sec1.appendChild(E('div', { 'class': 'saveloc' }, [
 			pathInput,
-			E('button', { 'class': 'cbi-button', 'click': savePath }, _('保存')),
-			saveHint = E('span', { 'class': 'savehint', 'style': 'display:none' }, '')
+			E('button', { 'class': 'cbi-button', 'click': savePath }, _('保存'))
 		]));
 		body.appendChild(sec1);
 
@@ -172,11 +161,19 @@ return view.extend({
 
 		refresh();
 
-		/* 日志页没有暂存/Apply 概念（路径保存、清空都是即时命令，走 log API）。
-		 * LuCI 框架仍会显示底部三个按钮，这里挂成「刷新」，避免点了没反应。 */
+		/* 路径保存已走 LuCI 暂存，底部按钮按原生语义处理：
+		 * 保存并应用 = 原生 commit + reload，复位 = 丢弃本会话增量。 */
 		this.handleSave = function () { return refresh(); };
-		this.handleSaveApply = function () { return refresh(); };
-		this.handleReset = function () { return refresh(); };
+		this.handleSaveApply = function () {
+			return CPD.applyStaged().then(function () { return refresh(); }, function (e) {
+				CPD.toast(CPD.errText(e, _('应用失败')), 'err');
+			});
+		};
+		this.handleReset = function () {
+			return CPD.revertStaged().then(function () { return refresh(); }, function (e) {
+				CPD.toast(CPD.errText(e, _('复位失败')), 'err');
+			});
+		};
 
 		return body;
 	}

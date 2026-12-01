@@ -74,7 +74,8 @@ marker="$S/cba_after_source"
 	printf 'after-source\n' > "$marker"
 )
 [ -f "$marker" ] && echo "  OK   source 回调后父脚本继续执行" || { echo "  FAIL 回调 exit 截断了父脚本"; fail=1; }
-grep -q '通过认证' "$NEWDIR/cpd-events.log" 2>/dev/null && echo "  OK   source 回调确实写入了事件" || { echo "  FAIL source 回调未写事件"; fail=1; }
+# 后端 set_path 已不落 UCI，回调仍按原路径 LOGDIR 写；迁移目标 NEWDIR 里是复制过去的旧内容
+grep -q '通过认证' "$LOGDIR/cpd-events.log" 2>/dev/null && echo "  OK   source 回调确实写入了事件" || { echo "  FAIL source 回调未写事件"; fail=1; }
 
 echo "== H. 静态：自动恢复带 custom 标记 =="
 grep -q 'cpd_auto_restore' "$SRCDIR/theme_zone_detect.sh" && echo "  OK   自动恢复调用带 cpd_auto_restore" || { echo "  FAIL 自动恢复未带标记"; fail=1; }
@@ -91,6 +92,28 @@ SETJS="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_
 for kw in 最大页面限制 max_page_size 插件相关 keep_on_uninstall; do
 	grep -q "$kw" "$SETJS" && echo "  OK   设置页含 $kw" || { echo "  FAIL 设置页缺 $kw"; fail=1; }
 done
+
+echo "== K. 调试日志插桩 =="
+for kw in 'cpd_debug()' '开关请求' '停止轮次开始' 'worker 收尾' '实例判定'; do
+	grep -q "$kw" "$API" && echo "  OK   后端含调试点 $kw" || { echo "  FAIL 后端缺调试点 $kw"; fail=1; }
+done
+# 真跑一次关闭，等后台 worker 把调试行写进日志
+out=$(call overview run_set 0)
+ck "run_set 返回 ok" '"ok":1' "$out"
+i=0
+while [ "$i" -lt 30 ] && ! grep -q '停止轮次开始' "$LOGDIR/cpd-events.log" 2>/dev/null; do
+	sleep 0.5
+	i=$((i + 1))
+done
+grep -q '开关请求' "$LOGDIR/cpd-events.log" 2>/dev/null && echo "  OK   调试日志记录开关请求" || { echo "  FAIL 调试日志未记录开关请求"; fail=1; }
+grep -q '停止轮次开始' "$LOGDIR/cpd-events.log" 2>/dev/null && echo "  OK   调试日志记录停止流程" || { echo "  FAIL 调试日志未记录停止流程"; fail=1; }
+
+echo "== L. 日志保存走 UCI 暂存 =="
+grep -q "CPD.stageUci('zone_detect', 'main', 'log_path'" "$VIEW" && echo "  OK   路径保存走暂存" || { echo "  FAIL 路径保存未走暂存"; fail=1; }
+grep -q '保存位置已更新' "$VIEW" && { echo "  FAIL 仍有按钮后提示"; fail=1; } || echo "  OK   按钮后无提示"
+grep -q "join(' | ')" "$VIEW" && echo "  OK   日志七字段统一分隔" || { echo "  FAIL 日志字段未统一分隔"; fail=1; }
+sed -n '/^log_set_path()/,/^}/p' "$API" | grep -q 'uci_w commit' && { echo "  FAIL log_set_path 仍直接落盘"; fail=1; } || echo "  OK   log_set_path 不直接落盘"
+[ -s "$MOCK_UCI_DELTA/zone_detect/main/log_path" ] && { echo "  FAIL 后端写了 UCI 增量（应留给前端暂存）"; fail=1; } || echo "  OK   后端未写 UCI，留给前端暂存"
 
 # 恢复默认路径以免影响后续用例（同一沙箱进程内）
 done_report

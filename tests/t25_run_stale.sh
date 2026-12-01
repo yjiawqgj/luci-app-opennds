@@ -26,7 +26,8 @@ rm -f "$CPD_PIDOF_CLEAR"
 
 wait_run() {
 	i=0
-	while [ "$i" -lt 40 ]; do
+	# worker 两轮稳定确认 6 秒以上，再加调试日志写入，留足 20 秒
+	while [ "$i" -lt 100 ]; do
 		grep -q '"done":1' "$CPD_RUN_STATE" 2>/dev/null && return 0
 		sleep 0.2 2>/dev/null || sleep 1
 		i=$((i + 1))
