@@ -67,7 +67,10 @@ done
 # 否则父脚本还没写 authlog / 输出配额就被终止，auth_restore 会被破坏。
 marker="$S/cba_after_source"
 (
-	. "$SRCDIR/cpd_event_logger.sh" client_auth 'aa:bb:cc:dd:ee:ff' 0 0 100 200 token >/dev/null 2>&1
+	# dash 的 `.` 不接受显式参数（bash 接受），真实 binauth_log.sh 是
+	# 自己带参数被 openNDS 调用、再 source 本脚本，所以这里用 set -- 模拟。
+	set -- client_auth 'aa:bb:cc:dd:ee:ff' 0 0 100 200 token
+	. "$SRCDIR/cpd_event_logger.sh" >/dev/null 2>&1
 	printf 'after-source\n' > "$marker"
 )
 [ -f "$marker" ] && echo "  OK   source 回调后父脚本继续执行" || { echo "  FAIL 回调 exit 截断了父脚本"; fail=1; }
