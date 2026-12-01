@@ -429,8 +429,10 @@ return view.extend({
 				return;
 			}
 			/* 刚变成「未运行」：procd 重启 openNDS 时进程会短暂消失，一次轮询
-			 * 撞上就翻红会来回闪。1.2 秒后复核一次，仍是未运行才真的翻红。 */
-			if (state.running && !offTimer) {
+			 * 撞上就翻红会来回闪。1.2 秒后复核一次，仍是未运行才真的翻红。
+			 * 但开关操作进行中不做这个延迟：运行开关自己轮询 run_state 收尾，
+			 * 这里再压 1.2 秒就会在横幅消失后多显示约 2 秒「运行」。 */
+			if (state.running && !offTimer && !locked) {
 				offTimer = window.setTimeout(function () {
 					offTimer = null;
 					CPD.api('overview', 'run_state').then(function (j) {

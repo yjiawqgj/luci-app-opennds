@@ -94,7 +94,7 @@ for kw in 最大页面限制 max_page_size 插件相关 keep_on_uninstall; do
 done
 
 echo "== K. 调试日志插桩 =="
-for kw in 'cpd_debug()' '开关请求' '停止轮次开始' 'worker 收尾' '实例判定'; do
+for kw in 'cpd_debug()' '开关请求' '先摘 procd 托管' '停止轮次开始' 'worker 收尾' '实例判定'; do
 	grep -q "$kw" "$API" && echo "  OK   后端含调试点 $kw" || { echo "  FAIL 后端缺调试点 $kw"; fail=1; }
 done
 # 真跑一次关闭，等后台 worker 把调试行写进日志

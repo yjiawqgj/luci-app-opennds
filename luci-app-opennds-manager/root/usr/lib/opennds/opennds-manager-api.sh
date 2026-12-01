@@ -326,6 +326,9 @@ service_restart() {
 	# 记录一次后端重启操作（来源=操作）；关闭期间的 shutdown_deauth 由
 	# custombinauth 回调单独记「后端关闭」，两者互补。
 	cpd_log_event '操作' '重启' '—' '—' '—' '—'
+	# 与 stop_fully 同口径：先摘 procd 托管（instance_stop(in,true) 清 respawn），
+	# 再发 stop，避免旧进程退出 20 秒后被 respawn 拉回、新旧实例抢端口。
+	procd_del_instance
 	"$NDS_INIT" stop 9>&- >/dev/null 2>&1
 	local i=0
 	while nds_running && [ "$i" -lt "${CPD_STOP_WAIT:-45}" ]; do
@@ -334,8 +337,10 @@ service_restart() {
 	done
 	if nds_running; then
 		log "openNDS 停止超时（${CPD_STOP_WAIT:-45}s），强制结束进程"
+		procd_del_instance
 		kill $(pidof opennds) 2>/dev/null
 		sleep 1 2>/dev/null || sleep 1
+		if nds_running; then kill -9 $(pidof opennds) 2>/dev/null; sleep 1 2>/dev/null || sleep 1; fi
 		i=0
 		while nds_running && [ "$i" -lt 5 ]; do
 			sleep 1 2>/dev/null || sleep 1
@@ -6325,10 +6330,24 @@ stop_fully() {
 	local lim="${CPD_STOP_WAIT:-45}"
 	while [ "$round" -lt "$max_round" ]; do
 		cpd_debug '停止轮次开始' "round=$round/$max_round stable=$stable wait=$lim 进程=$(nds_running && printf 1 || printf 0)"
+		# 先摘 procd 托管，再发停止信号。官方 init.d 的 respawn 360 20 15
+		# 会在进程退出 20 秒后把它拉回来；procd 的 service delete 走
+		# instance_stop(in,true)，会清掉 respawn/respawn_next。2026-12-01
+		# 真机日志里「21:04:18 nds恢复」就是先 stop 后 delete 导致被拉回。
+		cpd_debug '先摘 procd 托管' "round=$round 进程=$(nds_running && printf 1 || printf 0)"
+		procd_del_instance
+		i=0
+		while procd_has_instance && [ "$i" -lt 3 ]; do
+			procd_del_instance
+			sleep 1 2>/dev/null || sleep 1
+			i=$((i + 1))
+		done
+		cpd_debug '托管摘除尝试' "round=$round 次数=$i 可信=$PROCD_QUERY_OK"
 		"$NDS_INIT" stop 9>&- >/dev/null 2>&1
 		cpd_debug 'init stop 已调用' "round=$round"
+		# delete 是异步落地，官方 stop 里也会再删一次；补删是幂等的
 		i=0
-		while procd_has_instance && [ "$i" -lt 10 ]; do
+		while procd_has_instance && [ "$i" -lt 3 ]; do
 			procd_del_instance
 			sleep 1 2>/dev/null || sleep 1
 			i=$((i + 1))
@@ -6340,16 +6359,22 @@ stop_fully() {
 			i=$((i + 1))
 		done
 		cpd_debug '等待进程退出' "round=$round 等待秒=$i 仍在=$(nds_running && printf 1 || printf 0)"
-		# 实例已删还活着 = 孤儿进程；实例没删就杀，等于给 respawn 送新目标。
-		# 查询不可信时也别杀：沙箱只有 ubus 命令没有 ubusd。
+		# 实例已删还活着 = 孤儿进程；等满 lim 仍活着也按孤儿处理（托管已先摘掉，
+		# 这里再删一次才强杀，不会给 respawn 送新目标）。查询不可信时不杀。
 		procd_has_instance
 		has=$?
 		cpd_debug '实例判定' "round=$round has=$has 查询可信=$PROCD_QUERY_OK 进程=$(nds_running && printf 1 || printf 0)"
-		if nds_running && [ "$PROCD_QUERY_OK" = '1' ] && [ "$has" != '0' ]; then
-			log "openNDS 实例已删但进程仍在，强制结束进程"
+		if nds_running && [ "$PROCD_QUERY_OK" = '1' ] && { [ "$has" != '0' ] || [ "$i" -ge "$lim" ]; }; then
+			procd_del_instance
+			log "openNDS 停止超时，强制结束进程"
 			cpd_debug '孤儿强杀' "round=$round pid=$(pidof opennds | tr '\n' ' ')"
 			kill $(pidof opennds) 2>/dev/null
 			sleep 1 2>/dev/null || sleep 1
+			if nds_running; then
+				cpd_debug '孤儿强杀 KILL' "round=$round pid=$(pidof opennds | tr '\n' ' ')"
+				kill -9 $(pidof opennds) 2>/dev/null
+				sleep 1 2>/dev/null || sleep 1
+			fi
 		fi
 		quiet=0
 		while [ "$quiet" -lt "$stable" ]; do
@@ -6427,7 +6452,7 @@ run_worker() {
 		toggle_exec 1
 	else
 		cpd_debug 'worker 停止开始' 'rounds=2 stable=3 wait=30'
-		CPD_STOP_ROUNDS=2 CPD_STOP_STABLE=3 CPD_STOP_WAIT=30 stop_fully
+		CPD_STOP_ROUNDS=2 CPD_STOP_STABLE=3 CPD_STOP_WAIT=8 stop_fully
 	fi
 	nds_running && now=1
 	cpd_debug 'worker 收尾' "want=$want now=$now done=1"
