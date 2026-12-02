@@ -54,6 +54,8 @@ VIEW="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_m
 for kw in 'authConfirmMask' 'cancelAuthConfirm' 'AUTH_CONFIRM_TEXT' 'pending_auth' '已暂存认证'; do
 	grep -q "$kw" "$VIEW" && echo "  OK   前端含 $kw" || { echo "  FAIL 前端缺 $kw"; fail=1; }
 done
+grep -q "kind !== 't-unauth'" "$VIEW" &&
+	echo '  OK   未认证只暂存认证命令，不写踢掉待办' || { echo '  FAIL 未认证仍被踢掉'; fail=1; }
 # 二次确认的取消只关这一层，不能调 closeAuth（否则直接退到列表）
 sed -n '/function cancelAuthConfirm()/,/^		}/p' "$VIEW" | grep -q 'closeAuth' &&
 	{ echo '  FAIL 二次确认取消会关掉参数弹窗'; fail=1; } || echo '  OK   二次确认取消只退一层'

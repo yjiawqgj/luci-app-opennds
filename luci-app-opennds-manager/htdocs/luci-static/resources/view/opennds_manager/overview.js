@@ -1783,12 +1783,16 @@ return view.extend({
 					});
 				});
 			}
-			/* 踢掉现有会话；已认证没有名单要摘，也要先踢再按新参数认证 */
-			p = p.then(function () {
-				return CPD.stageListEdit('zone_detect', 'main', 'pending_deauth', function (arr) {
-					return arr.concat([CPD.deauthToken(lm)]);
+			/* 未认证没有会话可解除：只暂存认证命令，不写踢掉待办。
+			 * 其余四类先踢掉现有会话再按新参数认证。 */
+			if (kind !== 't-unauth') {
+				p = p.then(function () {
+					return CPD.stageListEdit('zone_detect', 'main', 'pending_deauth', function (arr) {
+						return arr.concat([CPD.deauthToken(lm)]);
+					});
 				});
-			}).then(function () {
+			}
+			p = p.then(function () {
 				return CPD.stageListEdit('zone_detect', 'main', 'pending_auth', function (arr) {
 					return arr.concat([token]);
 				});
