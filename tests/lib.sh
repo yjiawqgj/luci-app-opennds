@@ -40,6 +40,9 @@ tmp_setup() { # $1=用例名
 	export CPD_CONF_HASH="$S/conf.hash"
 	export CPD_RUN_STATE="$S/run.state"
 	export CPD_RUN_LOCK="$S/lock/run.lock"
+	# 忙态排队文件必须随用例隔离：否则上一轮晚到的开关目标会留在系统 /tmp，
+	# 被下个用例的 worker 收尾捞起（t27 在 CI 上被误拉起成 target=1）。
+	export CPD_RUN_PENDING="$S/run.pending"
 	export CPD_SESSION_CACHE="$S/sessions"
 	export CPD_NDSLOG_DIR="$S/ndslog"   # openNDS 原生认证落盘日志，沙箱隔离
 	export CPD_STOP_WAIT="${CPD_STOP_WAIT:-2}"
