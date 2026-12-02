@@ -175,7 +175,7 @@ var TITLES = {
 };
 
 var LIMIT_ROWS = [
-	{ k: 'maxSession', arg: 'sessiontimeout', label: _('连接时长限制'), unit: _('分钟'), ph: '0' },
+	{ k: 'maxSession', arg: 'sessiontimeout', label: _('连接时长限制'), unit: _('分钟'), ph: '1440' },
 	{ k: 'uploadRate', arg: 'uploadrate', label: _('上传速度限制'), unit: 'kb/s', ph: '0' },
 	{ k: 'downloadRate', arg: 'downloadrate', label: _('下载速度限制'), unit: 'kb/s', ph: '0' },
 	{ k: 'uploadQuota', arg: 'uploadquota', label: _('上传流量限制'), unit: 'kB', ph: '0' },
@@ -1325,6 +1325,9 @@ return view.extend({
 				'<td><div class="ovd-acts">' +
 				'<button type="button" class="ovd-rowbtn" data-act="detail" data-mac="' + esc(c.mac) + '"' +
 				(blocked ? ' disabled' : '') + '>' + _('详情') + '</button>' +
+				/* 认证按钮排在详情后面第二位：只有在线客户端可点（ndsctl auth 的前提） */
+				'<button type="button" class="ovd-rowbtn" data-act="auth" data-mac="' + esc(c.mac) + '"' +
+				(!c.online ? ' disabled' : '') + '>' + _('认证') + '</button>' +
 				'<button type="button" class="ovd-rowbtn" data-act="' + preBtnAct + '" data-mac="' + esc(c.mac) + '"' +
 				preBtnPre + '>' + preBtnLabel + '</button>' +
 				'<button type="button" class="ovd-rowbtn" data-act="' + trustAct + '" data-mac="' + esc(c.mac) + '"' +
@@ -1347,6 +1350,7 @@ return view.extend({
 					if (!found) return;
 					var row = decorated(found);
 					if (act === 'detail') openDetail(row);
+					else if (act === 'auth') openAuth(row);
 					else if (act === 'edit') openEdit(row, isPre);
 					else askAction(act, row);
 				});
@@ -1587,6 +1591,115 @@ return view.extend({
 		]));
 		var editInputs = {};
 
+		/* ---------- 手动认证弹窗（五项参数；客户端标识由按钮带入） ---------- */
+		var authMask = E('div', { 'class': 'ovd-mask' }, E('div', {
+			'class': 'ovd-dialog', 'role': 'dialog', 'aria-modal': 'true'
+		}, [
+			E('div', { 'class': 'ovd-dhead' }, [
+				E('h3', {}, _('执行认证')),
+				E('span', { 'class': 'ovd-dsub', 'id': 'ovd-auth-sub' }, '')
+			]),
+			E('div', { 'class': 'ovd-dbody', 'id': 'ovd-auth-body' }),
+			E('div', { 'class': 'ovd-dfoot' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': cancelAuth }, _('取消')),
+				E('button', { 'type': 'button', 'class': 'cbi-button cbi-button-positive', 'click': saveAuth }, _('确定'))
+			])
+		]));
+		var authInputs = {};
+		var authRow = null;
+
+		function limitRowAuth(row) {
+			var inp = E('input', {
+				'type': 'number', 'min': '0', 'step': '1',
+				'placeholder': row.ph, 'data-v': row.k
+			});
+			authInputs[row.k] = { input: inp, row: row };
+			return E('div', { 'class': 'ovd-ed-row' }, [
+				E('div', { 'class': 'ovd-ed-label' }, row.label),
+				E('div', { 'class': 'ovd-ed-ctrl' }, [
+					E('div', { 'class': 'ovd-limit-input' }, [
+						inp,
+						E('span', { 'class': 'ovd-unit' }, row.unit)
+					]),
+					E('p', { 'class': 'ovd-note' }, _('设置值为 0 时表示使用默认值。'))
+				])
+			]);
+		}
+
+		function openAuth(row) {
+			authRow = row;
+			authInputs = {};
+			var sub = document.getElementById('ovd-auth-sub');
+			if (sub) sub.textContent = (row.host || '—') + ' · ' + (row.ip || '—') + ' · ' + row.mac;
+			var bd = document.getElementById('ovd-auth-body');
+			bd.innerHTML = '';
+
+			bd.appendChild(E('div', { 'class': 'ovd-dsec' }, [
+				E('h4', {}, _('连接时间')),
+				limitRowAuth(LIMIT_ROWS[0]),
+				E('p', { 'class': 'ovd-note' }, _('设置该客户端允许保持登录状态的最长时间。'))
+			]));
+			bd.appendChild(E('div', { 'class': 'ovd-dsec' }, [
+				E('h4', {}, _('网络速度')),
+				limitRowAuth(LIMIT_ROWS[1]),
+				limitRowAuth(LIMIT_ROWS[2]),
+				E('p', { 'class': 'ovd-note' }, _('上传与下载速度分别独立设置，可只限制其中一个方向。'))
+			]));
+			/* 和编辑弹窗一样：公平使用策略没开时配额不可编辑 + 红字说明 */
+			var qsec = E('div', { 'class': 'ovd-dsec' }, [E('h4', {}, _('流量限制'))]);
+			if (!state.fupEnabled) {
+				qsec.appendChild(E('p', { 'class': 'ovd-warn' },
+					_('请先到设置页开启并配置“公平使用策略”。')));
+			}
+			qsec.appendChild(limitRowAuth(LIMIT_ROWS[3]));
+			qsec.appendChild(limitRowAuth(LIMIT_ROWS[4]));
+			if (!state.fupEnabled) {
+				[LIMIT_ROWS[3], LIMIT_ROWS[4]].forEach(function (r) {
+					var e = authInputs[r.k];
+					if (e && e.input) e.input.disabled = true;
+				});
+			}
+			bd.appendChild(qsec);
+
+			/* 手动认证不读客户端已有条目：留空即按全局默认 */
+			LIMIT_ROWS.forEach(function (r) { authInputs[r.k].input.value = ''; });
+			authMask.classList.add('on');
+			modalEnter();
+		}
+
+		function closeAuth() {
+			authMask.classList.remove('on');
+			authRow = null;
+			modalLeave();
+		}
+		function cancelAuth() { closeAuth(); }
+
+		function saveAuth() {
+			if (!authRow) return;
+			var order = ['maxSession', 'uploadRate', 'downloadRate', 'uploadQuota', 'downloadQuota'];
+			var args = [authRow.mac.toLowerCase()];
+			for (var i = 0; i < order.length; i++) {
+				var ed = authInputs[order[i]];
+				var v = String(ed.input.value == null ? '' : ed.input.value).trim();
+				if (!state.fupEnabled && (ed.row.k === 'uploadQuota' || ed.row.k === 'downloadQuota')) v = '0';
+				if (v === '') v = '0';
+				if (!/^[0-9]+$/.test(v)) {
+					CPD.toast(_('请填写不小于 0 的「%s」数值（%s），0 表示使用默认值')
+						.format(ed.row.label, ed.row.unit), 'warn');
+					return;
+				}
+				args.push(ed.row.arg + '=' + v);
+			}
+			CPD.api('overview', 'client_auth', args).then(function (j) {
+				if (!j.ok) throw { error: j.error || _('认证失败') };
+				closeAuth();
+				CPD.notify(_('已执行认证'), 'ok');
+				refresh();
+			}, function (e) {
+				CPD.notify(CPD.errText(e, _('认证失败')), 'err');
+			});
+		}
+
 		function limitRowEd(row) {
 			var inp = E('input', {
 				'type': 'number', 'min': '0', 'step': '1',
@@ -1600,7 +1713,7 @@ return view.extend({
 						inp,
 						E('span', { 'class': 'ovd-unit' }, row.unit)
 					]),
-					E('p', { 'class': 'ovd-note' }, _('设置值为 0 时表示不限制。'))
+					E('p', { 'class': 'ovd-note' }, _('设置值为 0 时表示使用默认值。'))
 				])
 			]);
 		}
@@ -1732,7 +1845,7 @@ return view.extend({
 				if (!state.fupEnabled && (ed.row.k === 'uploadQuota' || ed.row.k === 'downloadQuota')) v = '0';
 				if (v === '') v = '0';
 				if (!/^[0-9]+$/.test(v)) {
-					CPD.toast(_('请填写不小于 0 的「%s」数值（%s），0 表示不限制')
+					CPD.toast(_('请填写不小于 0 的「%s」数值（%s），0 表示使用默认值')
 						.format(ed.row.label, ed.row.unit), 'warn');
 					return;
 				}
@@ -1891,10 +2004,14 @@ return view.extend({
 		detailMask.addEventListener('click', function (ev) {
 			if (ev.target === detailMask) closeDetail();
 		});
+		authMask.addEventListener('click', function (ev) {
+			if (ev.target === authMask) closeAuth();
+		});
 
 		document.addEventListener('keydown', function (ev) {
 			if (ev.key !== 'Escape') return;
 			if (editMask.classList.contains('on')) { closeEdit(); return; }
+			if (authMask.classList.contains('on')) { closeAuth(); return; }
 			if (detailMask.classList.contains('on')) closeDetail();
 		});
 
@@ -2006,6 +2123,7 @@ return view.extend({
 		body.appendChild(clientsSec);
 
 		body.appendChild(editMask);
+		body.appendChild(authMask);
 		body.appendChild(detailMask);
 
 		/* 先把骨架画出来（标题、卡片、空表格立刻可见），数据回来再填。

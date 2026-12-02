@@ -105,11 +105,11 @@ case "$_m" in
 		;;
 
 	ndsctl_auth)
-		# ndsctl auth：靠 custom 区分「执行命令」与「我们的自动恢复」
+		# ndsctl auth：靠 custom 区分「执行认证」与「我们的自动恢复」
 		_c="$(_decode_custom "${custom:-${customdata:-$8}}")"
 		case "$_c" in
 			cpd_auto_restore) _emit '后端' '接续认证' "$_mac" "$_ip" "$_zn" "剩余:$(_fmt_left "$6")" ;;
-			*)                _emit '后端' '执行命令' "$_mac" "$_ip" "$_zn" "到期:$(_fmt_end "$6")" ;;
+			*)                _emit '后端' '执行认证' "$_mac" "$_ip" "$_zn" "到期:$(_fmt_end "$6")" ;;
 		esac
 		;;
 
@@ -117,7 +117,7 @@ case "$_m" in
 		# preemptive_auth：靠 custom 区分「nds 重启自己恢复」与「自动认证列表」
 		_c="$(_decode_custom "${custom:-${customdata:-$8}}")"
 		case "$_c" in
-			auth_restore)    _emit '后端' 'nds恢复' "$_mac" "$_ip" "$_zn" "剩余:$(_fmt_left "$6")" ;;
+			auth_restore)    _emit '后端' '重启恢复' "$_mac" "$_ip" "$_zn" "剩余:$(_fmt_left "$6")" ;;
 			preemptivemac-*) _emit '后端' '自动认证' "$_mac" "$_ip" "$_zn" "到期:$(_fmt_end "$6")" ;;
 			*)               _emit '后端' '自动认证' "$_mac" "$_ip" "$_zn" "到期:$(_fmt_end "$6")" ;;
 		esac
@@ -127,7 +127,7 @@ case "$_m" in
 	timeout_deauth)   _emit '后端' '会话到期' "$_mac" "$_ip" "$_zn" '—' ;;
 	downquota_deauth) _emit '后端' '超额取消认证' "$_mac" "$_ip" "$_zn" '—' ;;
 	upquota_deauth)   _emit '后端' '超额取消认证' "$_mac" "$_ip" "$_zn" '—' ;;
-	shutdown_deauth)  _emit '后端' '后端关闭' "$_mac" "$_ip" "$_zn" '—' ;;
+	shutdown_deauth)  _emit '后端' '关闭标记' "$_mac" "$_ip" "$_zn" '—' ;;
 	client_deauth)    _emit '后端' '解除认证' "$_mac" "$_ip" "$_zn" '—' ;;
 	ndsctl_deauth)    _emit '后端' '解除认证' "$_mac" "$_ip" "$_zn" '—' ;;
 	*) ;;

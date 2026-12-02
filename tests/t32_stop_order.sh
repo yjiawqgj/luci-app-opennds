@@ -1,7 +1,7 @@
 #!/bin/sh
 # t32：关停必须先摘 procd 托管、再发 stop
 # 2026-12-01 真机调试日志：先 stop 后 delete，旧进程退出后被 respawn
-# （21:04:18「后端 nds恢复」）拉回，30 秒等待都没停透，前端 60 秒超时
+# （21:04:18「后端 重启恢复」）拉回，30 秒等待都没停透，前端 60 秒超时
 # 弹「未能完全停止」。procd 源码里 service delete 走 instance_stop(in,true)，
 # 会清 respawn/respawn_next；所以顺序必须反过来。
 . "$(dirname "$0")/lib.sh"

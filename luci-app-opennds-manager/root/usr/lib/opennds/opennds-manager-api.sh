@@ -2233,6 +2233,42 @@ ov_client_edit() { # $1=stage|apply $2=mac $3…=k=v（5 项）
 	printf '{"ok":1,"restarted":'"$SR_RESTARTED"',"ready":%s%s}\n' "$ready" "$warn_json"
 }
 
+# 手动认证：直接对在线客户端执行 ndsctl auth，不写 UCI、不重启 NDS。
+# $1=mac $2…=k=v（5 项；空值按 0 = 跟随全局处理）
+# custom 留空 → cpd_event_logger.sh 的 ndsctl_auth 分支记为「执行认证」。
+ov_client_auth() {
+	local mac="$1"
+	shift
+	mac_valid "$mac" || out_err 'MAC 格式不正确'
+	local lm
+	lm=$(mac_lower "$mac")
+	local st='' ur='' dr='' uq='' dq='' a k v
+	for a in "$@"; do
+		case "$a" in
+			*=*) k="${a%%=*}"; v="${a#*=}" ;;
+			*) out_err "参数格式必须是 k=v：$a" ;;
+		esac
+		int_valid "$v" || out_err "$k 必须是非负整数"
+		case "$k" in
+			sessiontimeout) st="$v" ;;
+			uploadrate) ur="$v" ;;
+			downloadrate) dr="$v" ;;
+			uploadquota) uq="$v" ;;
+			downloadquota) dq="$v" ;;
+			*) out_err "未知参数：$k" ;;
+		esac
+	done
+	[ -z "$st$ur$dr$uq$dq" ] && out_err '缺少限制参数'
+	st="${st:-0}"; ur="${ur:-0}"; dr="${dr:-0}"; uq="${uq:-0}"; dq="${dq:-0}"
+
+	# 时长/速率/配额传 0 = 跟随全局（openNDS src/auth.c 的实际行为）
+	if ! ndsctl auth "$lm" "$st" "$ur" "$dr" "$uq" "$dq" '' >/dev/null 2>&1; then
+		ndsctl auth "$(mac_upper "$lm")" "$st" "$ur" "$dr" "$uq" "$dq" '' >/dev/null 2>&1 ||
+			out_err '认证失败，请确认客户端在线且尚未认证'
+	fi
+	printf '{"ok":1}\n'
+}
+
 # openwrt「保存并应用」：把概览页暂存的增量（客户端限额 / 免认证 / 信任 / 黑名单）
 # 真正落盘，重启 nds 让在线会话按新配置重建。
 ov_apply() {
@@ -6782,6 +6818,7 @@ case "$PAGE" in
 			enabled_set) ov_enabled_set "$1" ;;
 			clients) ov_clients ;;
 			client_action) ov_client_action "$1" "$2" ;;
+			client_auth) ov_client_auth "$@" ;;
 			client_edit) ov_client_edit apply "$@" ;;
 			client_edit_stage) ov_client_edit stage "$@" ;;
 			apply) ov_apply ;;

@@ -33,31 +33,31 @@ var TAB_NAMES = {
  * hint 只作输入框的灰色提示文字，不参与显示值、不写进配置。数字取自 openNDS
  * v11.2.0 src/conf.h：CHECKINTERVAL=15 / SESSIONTIMEOUT=1440 /
  * PREAUTH_IDLE_TIMEOUT=30 / AUTH_IDLE_TIMEOUT=120 / MAXCLIENTS=250 /
- * UPLOAD_RATE=DOWNLOAD_RATE=UPLOAD_QUOTA=DOWNLOAD_QUOTA=0（0=不限制）。
+ * UPLOAD_RATE=DOWNLOAD_RATE=UPLOAD_QUOTA=DOWNLOAD_QUOTA=0（0=使用默认值）。
  * reauth_interval 官方 UCI 模板可选项，不设置即 0（立即允许重新认证）。 */
 var CLIENT_FIELDS = [
 	{ id: 'sessionTimeout', key: 'sessiontimeout', label: _('会话时长'),
-		desc: _('客户端通过认证后默认允许联网时长，超时将取消认证。'), min: 1, unit: _('分钟'), hint: '默认1440' },
+		desc: _('客户端通过认证后默认允许联网时长，超时将取消认证。'), min: 1, unit: _('分钟'), hint: '1440' },
 	{ id: 'preauthTimeout', key: 'preauthidletimeout', label: _('未认证超时'),
-		desc: _('用户连接网络后在指定时间内没有进行验证或者没有通过认证将会被禁止。'), min: 1, unit: _('分钟'), hint: '默认30' },
+		desc: _('用户连接网络后在指定时间内没有进行验证或者没有通过认证将会被禁止。'), min: 1, unit: _('分钟'), hint: '30' },
 	{ id: 'idleTimeout', key: 'authidletimeout', label: _('空闲超时'),
-		desc: _('用户通过认证后，断开时长超过指定时间后将会被取消认证。'), min: 1, unit: _('分钟'), hint: '默认120' },
+		desc: _('用户通过认证后，断开时长超过指定时间后将会被取消认证。'), min: 1, unit: _('分钟'), hint: '120' },
 	{ id: 'reauthInterval', key: 'reauth_interval', label: _('重新认证间隔'),
 		desc: _('客户端被取消认证后在指定时间内将不会进行验证。0 或留空表示可立即重新认证。'),
-		min: 0, unit: _('秒'), hint: '默认0' },
+		min: 0, unit: _('秒'), hint: '0' },
 	{ id: 'maxClients', key: 'maxclients', label: _('最大客户端数量'),
-		desc: _('最多允许有多少客户端可以被认证，数量不要超过 DHCP 允许最大客户端数量。'), min: 1, unit: _('人'), hint: '默认250' },
+		desc: _('最多允许有多少客户端可以被认证，数量不要超过 DHCP 允许最大客户端数量。'), min: 1, unit: _('人'), hint: '250' },
 	{ id: 'checkInterval', key: 'checkinterval', label: _('检查间隔'),
-		desc: _('检查客户端超时、流量配额等检测间隔。'), min: 1, unit: _('秒'), hint: '默认15' }
+		desc: _('检查客户端超时、流量配额等检测间隔。'), min: 1, unit: _('秒'), hint: '15' }
 ];
-/* 速率 / 配额两栏：同一 field 内两行，0 = 不限制 */
+/* 速率 / 配额两栏：同一 field 内两行，0 = 使用默认值 */
 var RATE_FIELDS = [
-	{ id: 'cfgUpRate', key: 'uploadrate', label: _('上传速率'), unit: 'kb/s', min: 0, hint: '默认0' },
-	{ id: 'cfgDownRate', key: 'downloadrate', label: _('下载速率'), unit: 'kb/s', min: 0, hint: '默认0' }
+	{ id: 'cfgUpRate', key: 'uploadrate', label: _('上传速率'), unit: 'kb/s', min: 0, hint: '0' },
+	{ id: 'cfgDownRate', key: 'downloadrate', label: _('下载速率'), unit: 'kb/s', min: 0, hint: '0' }
 ];
 var QUOTA_FIELDS = [
-	{ id: 'cfgUpQuota', key: 'uploadquota', label: _('上传量'), unit: 'KB', min: 0, hint: '默认0' },
-	{ id: 'cfgDownQuota', key: 'downloadquota', label: _('下载量'), unit: 'KB', min: 0, hint: '默认0' }
+	{ id: 'cfgUpQuota', key: 'uploadquota', label: _('上传量'), unit: 'KB', min: 0, hint: '0' },
+	{ id: 'cfgDownQuota', key: 'downloadquota', label: _('下载量'), unit: 'KB', min: 0, hint: '0' }
 ];
 var ALL_NUM_FIELDS = CLIENT_FIELDS.concat(RATE_FIELDS, QUOTA_FIELDS);
 
@@ -119,6 +119,8 @@ return view.extend({
 		var maxPageSizeInput, keepBtn, keepLabel;
 		var basicPanel, advancedPanel, modeBtns = {};
 		var quotaBox, quotaHint, quotaInputs = {};
+		/* 公平使用策略速率输入框下方的就地错误提示（上传 / 下载各一个） */
+		var fupErrNodes = { up: null, down: null };
 
 		/* ---------- 一级 tab ---------- */
 		function renderMode() {
@@ -163,7 +165,7 @@ return view.extend({
 			var inp = E('input', {
 				'type': 'number', 'class': 'cpd-num',
 				'min': String(field.min), 'step': '1', 'inputmode': 'numeric',
-				'title': field.min === 0 ? _('填 0 表示不限制；留空表示使用 openNDS 默认') : _('留空表示使用 openNDS 默认'),
+				'title': field.min === 0 ? _('填 0 表示使用默认值；留空表示使用 openNDS 默认') : _('留空表示使用 openNDS 默认'),
 				'placeholder': field.hint,
 				'id': 'cpd-f-' + field.id
 			});
@@ -408,12 +410,12 @@ return view.extend({
 			]));
 			advancedPanel.appendChild(rsec);
 
-			/* 插件相关：卸载 LuCI 插件时是否保留它自己产生的文件（上传门户、日志、设置）。
+			/* 插件相关：卸载 LuCI 插件时是否保留它自己产生的文件（上传门户、日志）。
 			 * 默认开=保留。只暂存，不即时生效，保存并应用 commit 后才真正落盘；
 			 * 卸载脚本 prerm 读这个键决定保留还是清理。 */
 			var ksec = CPD.section(_('插件相关'), 'Plugin Data');
 			ksec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' },
-				_('卸载插件时是否保留由插件产生的相关文件，例如：上传的门户、日志、设置等。')));
+				_('卸载插件时是否保留由插件产生的相关文件，例如：上传的门户、日志等，强制门户配置不受影响。')));
 			keepBtn = CPD.switchBtn(true, _('卸载插件时保留文件开关'), function (v) {
 				state.keepOnUninstall = v;
 				renderKeep();
@@ -452,7 +454,7 @@ return view.extend({
 			var on = !!state.keepOnUninstall;
 			keepBtn.setAttribute('aria-checked', on ? 'true' : 'false');
 			if (keepLabel) {
-				keepLabel.textContent = on ? _('已开启') : _('已关闭');
+				keepLabel.textContent = on ? _('保留') : _('清理');
 				keepLabel.style.color = on ? '#2e7d4f' : '';
 			}
 		}
@@ -842,6 +844,7 @@ return view.extend({
 
 		/* ---------- 公平使用策略 ---------- */
 		function quotaColumn(label, isUp) {
+			var which = isUp ? 'up' : 'down';
 			var action = isUp ? state.upAction : state.downAction;
 			var rate = isUp ? state.upRate : state.downRate;
 			var sel = E('select', { 'class': 'cpd-input',
@@ -861,9 +864,17 @@ return view.extend({
 				rateInput,
 				E('span', { 'class': 'cpd-note' }, 'Kb/s')
 			]);
+			/* 校验错误就地显示在速率输入框下面；用户再次输入或切换下拉时收起 */
+			var errNode = E('p', {
+				'class': 'cpd-err',
+				'style': 'margin:4px 0 0;color:#c0392b;font-size:12px'
+			}, _('无效输入'));
+			errNode.style.display = 'none';
+			fupErrNodes[which] = errNode;
 			var ipv4Note = E('p', { 'class': 'cpd-note',
 				'style': 'margin:6px 0 0' }, _('（只支持IPV4流量）'));
 			function sync() {
+				errNode.style.display = 'none';
 				rateLine.style.display = (sel.value === 'reject') ? 'none' : 'flex';
 				ipv4Note.style.display = (sel.value === 'limit') ? '' : 'none';
 				if (isUp) { state.upAction = sel.value; state.upRate = rateInput.value; }
@@ -878,7 +889,8 @@ return view.extend({
 					'style': 'display:block;margin-bottom:10px;font-weight:600;color:var(--text,#222a31)' }, label),
 				sel,
 				ipv4Note,
-				rateLine
+				rateLine,
+				errNode
 			]);
 		}
 		function renderFup() {
@@ -967,27 +979,38 @@ return view.extend({
 			return null;
 		}
 		function checkFup() {
-			var pairs = [[state.upAction, state.upRate], [state.downAction, state.downRate]];
+			var pairs = [
+				[state.upAction, state.upRate, 'up'],
+				[state.downAction, state.downRate, 'down']
+			];
 			for (var i = 0; i < pairs.length; i++) {
 				var act = pairs[i][0], rate = String(pairs[i][1] || '').trim();
+				var which = pairs[i][2];
 				if (act !== 'limit') continue;
-				if (!rate) return _('请填写速率');
-				if (!/^\d+$/.test(rate)) return _('速率必须是大于 0 的整数');
+				if (!rate) return { field: which, msg: _('请填写速率') };
+				if (!/^\d+$/.test(rate)) return { field: which, msg: _('速率必须是大于 0 的整数') };
 				var n = parseInt(rate, 10);
-				if (n < 1) return _('速率必须是大于 0 的整数');
-				if (n > 10000000) return _('速率过大，请检查单位是否为 Kb/s');
+				if (n < 1) return { field: which, msg: _('速率必须是大于 0 的整数') };
+				if (n > 10000000) return { field: which, msg: _('速率过大，请检查单位是否为 Kb/s') };
 			}
 			return null;
 		}
 
 		function stageAll() {
+			/* 每次校验先收起上一次的就地错误 */
+			Object.keys(fupErrNodes).forEach(function (k) {
+				if (fupErrNodes[k]) fupErrNodes[k].style.display = 'none';
+			});
 			var ce = checkClient();
 			if (ce) return Promise.reject({ error: ce });
 			if (state.fupEnabled) {
 				var fe = checkFup();
-				if (fe) return Promise.reject({ error: fe });
+				if (fe) {
+					if (fupErrNodes[fe.field]) fupErrNodes[fe.field].style.display = '';
+					return Promise.reject({ fupField: fe.field, error: fe.msg });
+				}
 			}
-			/* 没选限速就删掉这两个键（openNDS 默认 0 = 不限制），不写插件预设的 0 */
+			/* 没选限速就删掉这两个键（openNDS 默认 0 = 取消认证），不写插件预设的 0 */
 			var uv = state.fupEnabled && state.upAction === 'limit' ? String(state.upRate).trim() : '';
 			var dv = state.fupEnabled && state.downAction === 'limit' ? String(state.downRate).trim() : '';
 			var jobs = [
@@ -1037,6 +1060,8 @@ return view.extend({
 			return stageAll().then(function () {
 				/* 不弹横幅：右上角「未保存的配置」就是反馈 */
 			}, function (e) {
+				/* 公平使用策略校验错误已在输入框下方就地显示，不再弹横幅 */
+				if (e && e.fupField) return;
 				CPD.notify(CPD.errText(e, _('保存失败')), 'err');
 			});
 		}
@@ -1102,6 +1127,8 @@ return view.extend({
 						return CPD.applyStaged();
 					});
 				}).catch(function (e) {
+					/* 公平使用策略校验错误已在输入框下方就地显示，不再弹横幅 */
+					if (e && e.fupField) return;
 					CPD.notify(CPD.errText(e, _('应用失败')), 'err');
 				});
 		}

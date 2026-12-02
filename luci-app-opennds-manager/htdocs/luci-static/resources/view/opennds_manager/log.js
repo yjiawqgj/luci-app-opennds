@@ -30,8 +30,9 @@ return view.extend({
 .ln{display:flex;gap:10px;padding:1px 0;white-space:pre-wrap;word-break:break-word}\
 .ln .ts{flex:none;color:#9aa6b2}\
 .ln .tx{flex:1 1 auto;min-width:0}\
-.ln.warn .tx{color:#b57d17}\
-.ln.err .tx{color:#c94848}\
+.ln.pass .tx{color:#2e7d4f;font-weight:600}\
+.ln.deauth .tx{color:#c94848;font-weight:600}\
+.ln.yellow .tx{color:#b57d17;font-weight:600}\
 .logempty{display:flex;align-items:center;justify-content:center;height:100%;color:#657585;font-family:inherit;font-size:13px}\
 .saveloc{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}\
 .saveloc .cpd-input{width:auto;flex:1 1 260px;max-width:420px;font-family:ui-monospace,Consolas,monospace;font-size:13px}\
@@ -57,18 +58,36 @@ return view.extend({
 				mac: p[3] || '', ip: p[4] || '', zone: p[5] || '', note: p[6] || ''
 			};
 		}
-		function levelOf(ev) {
-			if (/超时|到期|超额|取消认证|解除|拉黑/.test(ev)) return 'warn';
-			if (/失败|错误/.test(ev)) return 'err';
+		/* 认证类绿 / 解除认证与到期类红 / 后端事件与操作事件黄 / 调试默认黑 */
+		var GREEN_PASS = ['通过认证', '接续认证', '执行认证', '自动认证', '重启恢复'];
+		var RED_OFF = ['解除认证', '空闲超时', '会话到期', '超额取消认证'];
+		var YELLOW_BE = ['关闭标记'];
+		var YELLOW_OP = ['运行', '关闭', '重启', '加入自动认证', '解除自动认证', '解除认证',
+			'加入信任', '解除信任', '拉黑', '解除拉黑'];
+		function clsOf(o) {
+			/* 同名事件按来源区分：后端「解除认证」= 红，操作「解除认证」= 黄 */
+			if (o.src === '操作' && YELLOW_OP.indexOf(o.ev) >= 0) return 'yellow';
+			if (GREEN_PASS.indexOf(o.ev) >= 0) return 'pass';
+			if (RED_OFF.indexOf(o.ev) >= 0) return 'deauth';
+			if (YELLOW_BE.indexOf(o.ev) >= 0) return 'yellow';
 			return '';
+		}
+		function blank(v) {
+			var t = String(v == null ? '' : v).trim();
+			return (!t || t === '—' || t === '-');
+		}
+		function textOf(o) {
+			var out = [];
+			[o.ts, o.src, o.ev, o.mac, o.ip, o.zone, o.note].forEach(function (v) {
+				if (!blank(v)) out.push(String(v).trim());
+			});
+			return out.join(' | ');
 		}
 		function lineEl(s) {
 			var o = parseLine(s);
-			/* 七个字段全部展示、统一用 | 分隔；空值也保留占位，列对齐。
-			 * 时间后面也带分隔符，避免和「来源」粘成 18:00:50操作 这样。 */
-			var text = [o.ts, o.src, o.ev, o.mac, o.ip, o.zone, o.note].join(' | ');
-			return E('div', { 'class': 'ln' + (levelOf(o.ev) ? ' ' + levelOf(o.ev) : '') }, [
-				E('span', { 'class': 'tx' }, text)
+			/* 空字段不显示，也不留分隔符和横杠 */
+			return E('div', { 'class': 'ln' + (clsOf(o) ? ' ' + clsOf(o) : '') }, [
+				E('span', { 'class': 'tx' }, textOf(o))
 			]);
 		}
 		function renderAll() {
