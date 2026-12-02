@@ -1,5 +1,5 @@
 #!/bin/sh
-# 日志按视图清理 + 认证暂存应用 沙箱用例
+# 日志按视图清理 + 认证直连立即执行 沙箱用例
 . "$(dirname "$0")/lib.sh"
 
 tmp_setup t35
@@ -49,18 +49,36 @@ case "$out" in
 	*) echo "  FAIL 调试视图清理误删普通行"; fail=1 ;;
 esac
 
-echo "== C. 前端：分层取消 + 全部暂存 =="
+echo "== C. 前端：分层取消 + 五类二次确认 + 直接生效 =="
 VIEW="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_manager/overview.js"
-for kw in 'authConfirmMask' 'cancelAuthConfirm' 'AUTH_CONFIRM_TEXT' 'pending_auth' '已暂存认证'; do
+for kw in 'authConfirmMask' 'cancelAuthConfirm' 'AUTH_CONFIRM_TEXT' 'ovd-dialog acfm'; do
 	grep -q "$kw" "$VIEW" && echo "  OK   前端含 $kw" || { echo "  FAIL 前端缺 $kw"; fail=1; }
 done
+# 确认框无标题：acfm 弹窗定义里不应再有「确认认证」标题
+sed -n '/var authConfirmMask/,/var authInputs/p' "$VIEW" | grep -q "确认认证" &&
+	{ echo '  FAIL 二次确认框仍有标题'; fail=1; } || echo '  OK   二次确认框无标题'
+# 确认框确定按钮红字红框（acfm 专属样式）
+grep -q 'ovd-dialog.acfm .cbi-button-positive' "$VIEW" &&
+	echo '  OK   确认框确定按钮红字红框' || { echo '  FAIL 确认框确定按钮未标红'; fail=1; }
+# 未认证：不踢下线；认证命令和踢下线都直连后端，不再写 pending_auth 暂存
 grep -q "kind !== 't-unauth'" "$VIEW" &&
-	echo '  OK   未认证只暂存认证命令，不写踢掉待办' || { echo '  FAIL 未认证仍被踢掉'; fail=1; }
+	echo '  OK   未认证不踢下线' || { echo '  FAIL 未认证仍被踢掉'; fail=1; }
+grep -q "CPD.api('overview', 'client_auth', args)" "$VIEW" &&
+	echo '  OK   认证命令直连后端立即执行' || { echo '  FAIL 认证命令未直连'; fail=1; }
+if grep -q "CPD.stageListEdit('zone_detect', 'main', 'pending_auth'" "$VIEW" 2>/dev/null; then
+	echo '  FAIL 认证命令仍写 pending_auth 暂存'; fail=1
+else
+	echo '  OK   认证命令不再暂存'
+fi
+# 认证按钮文案按身份区分
+for kw in "'变更认证'" "'手动认证'"; do
+	grep -q "$kw" "$VIEW" && echo "  OK   认证按钮文案含 $kw" || { echo "  FAIL 认证按钮文案缺 $kw"; fail=1; }
+done
 # 二次确认的取消只关这一层，不能调 closeAuth（否则直接退到列表）
 sed -n '/function cancelAuthConfirm()/,/^		}/p' "$VIEW" | grep -q 'closeAuth' &&
 	{ echo '  FAIL 二次确认取消会关掉参数弹窗'; fail=1; } || echo '  OK   二次确认取消只退一层'
-# 三种身份的说明文案照用户口径
-for kw in '再次认证将会使用新设置' '移出自动认证' '移出可信任状态'; do
+# 五类身份的说明文案照用户口径
+for kw in '确定加入认证' '再次认证将会使用新设置' '移出自动认证' '移出可信任状态' '移出黑名单'; do
 	grep -q "$kw" "$VIEW" && echo "  OK   二次确认说明含 $kw" || { echo "  FAIL 二次确认说明缺 $kw"; fail=1; }
 done
 # 日志页空状态两种文案
@@ -71,7 +89,7 @@ done
 grep -q "CPD.api('log', 'clear', \[state.view\])" "$LOGJS" &&
 	echo '  OK   清理按当前视图传参' || { echo '  FAIL 清理未按视图传参'; fail=1; }
 
-echo "== D. 暂存的认证在应用时执行 =="
+echo "== D. 认证命令直连后端立即执行 =="
 CALL_LOG="$S/ndsctl.calls"
 export NDSCTL_LOG="$CALL_LOG"
 : > "$CALL_LOG"
@@ -85,17 +103,26 @@ exit 0
 STUB
 chmod +x "$S/mockbin/ndsctl"
 export PATH="$S/mockbin:$PATH"
-out=$(call sys uci_stage zone_detect main pending_auth list 'aa:bb:cc:dd:ee:01|1440|30|120|250|15|tok1')
-ck "暂存认证待办 ok" '"ok":1' "$out"
-call apply_worker >/dev/null 2>&1
-ck "执行 ndsctl auth 五项参数" 'auth aa:bb:cc:dd:ee:01 1440 30 120 250 15' "$(cat "$CALL_LOG")"
-[ ! -s "$MOCK_UCI_DELTA/zone_detect/main/pending_auth" ] &&
-	echo '  OK   成功执行的待办已清掉' || { echo '  FAIL 待办没清掉'; fail=1; }
+out=$(call overview client_auth aa:bb:cc:dd:ee:01 sessiontimeout=1440 uploadrate=30 downloadrate=120 uploadquota=250 downloadquota=15)
+ck "client_auth 直连 ok" '"ok":1' "$out"
+ck "立即执行 ndsctl auth 五项参数" 'auth aa:bb:cc:dd:ee:01 1440 30 120 250 15' "$(cat "$CALL_LOG")"
 
-echo "== E. 静态：后端在 worker 里执行待办 =="
-sed -n '/^auth_pending_apply()/,/^}/p' "$API" | grep -q 'ndsctl auth' &&
-	echo '  OK   后端有待办认证执行函数' || { echo '  FAIL 后端缺待办认证执行'; fail=1; }
-grep -q 'auth_pending_apply' "$API" &&
-	echo '  OK   worker 调用待办认证' || { echo '  FAIL worker 未调用待办认证'; fail=1; }
+echo "== E. 静态：后端直连入口与 immediate 分支 =="
+sed -n '/^ov_client_auth()/,/^}/p' "$API" | grep -q 'ndsctl auth' &&
+	echo '  OK   后端有直连认证入口' || { echo '  FAIL 后端缺直连认证入口'; fail=1; }
+sed -n '/^ov_client_action()/,/^ov_client_edit()/p' "$API" | grep -q 'deauth)' &&
+	echo '  OK   后端有解除认证 immediate 分支' || { echo '  FAIL 后端缺解除认证 immediate'; fail=1; }
+sed -n '/^ov_client_action()/,/^ov_client_edit()/p' "$API" | grep -q '"ok":1,"immediate":1' &&
+	echo '  OK   解除认证返回 immediate=1' || { echo '  FAIL immediate 标记缺失'; fail=1; }
+# 解除认证改直连后，双向一致口径要后端补齐：同时撤 preemptivemac + trustedmac + ndsctl untrust
+ACTION_BLK=$(sed -n '/^ov_client_action()/,/^ov_client_edit()/p' "$API")
+for kw in "ndsctl_mac untrust" "del_list 'opennds.@opennds[0].trustedmac'" "del_list 'opennds.@opennds[0].preemptivemac'"; do
+	printf '%s' "$ACTION_BLK" | grep -Fq "$kw" &&
+		echo "  OK   解除认证 immediate 含 $kw" || { echo "  FAIL 解除认证 immediate 缺 $kw"; fail=1; }
+done
+grep -q 'client_action) ov_client_action' "$API" &&
+	echo '  OK   主分发挂了 client_action' || { echo '  FAIL 主分发缺 client_action'; fail=1; }
+grep -q 'client_auth) ov_client_auth' "$API" &&
+	echo '  OK   主分发挂了 client_auth' || { echo '  FAIL 主分发缺 client_auth'; fail=1; }
 
 done_report

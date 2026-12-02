@@ -122,6 +122,12 @@ var CSS = '\
 .ovd-mask.confirm{z-index:10000}\
 .ovd-dialog{background:#fff;border-radius:10px;width:100%;max-width:660px;margin:0 auto;box-shadow:0 18px 48px rgba(20,30,40,.24)}\
 .ovd-dialog.dtl{max-width:460px}\
+/* 认证二次确认：只有一句正文 + 取消/确定，无标题、内容区上下无分隔线；确定红字红框 */\
+.ovd-dialog.acfm{max-width:460px}\
+.ovd-dialog.acfm .ovd-dbody{padding:20px 20px 6px}\
+.ovd-dialog.acfm .ovd-dfoot{border-top:0;padding-top:6px}\
+.ovd-dialog.acfm .cbi-button-positive{color:#c94848;border-color:#c94848;background:#fff}\
+.ovd-dialog.acfm .cbi-button-positive:hover{background:#fdf4f4}\
 .ovd-dhead{padding:15px 20px;border-bottom:1px solid #d7dde3;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}\
 .ovd-dhead h3{font-size:16px;font-weight:650;margin:0}\
 .ovd-dsub{font-size:11.5px;color:#9aa6b2;font-family:ui-monospace,Consolas,monospace;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
@@ -1241,6 +1247,13 @@ return view.extend({
 			return ['t-unauth', _('未认证')];
 		}
 
+		/* 认证按钮文案：已认证=变更认证，可信任/自动认证=手动认证，其余=认证 */
+		function authBtnLabel(kind) {
+			if (kind === 't-auth') return _('变更认证');
+			if (kind === 't-trusted' || kind === 't-pre') return _('手动认证');
+			return _('认证');
+		}
+
 		/* 每类行内操作成功后要立刻呈现的身份。与 stageAction 写进暂存的
 		 * 名单一一对应；未列出的字段保持后端原值。preauth 位按「进了
 		 * preemptivemac 名单」置位；tagOf 现在只看名单位，authenticated 保留
@@ -1340,9 +1353,10 @@ return view.extend({
 				'<td><div class="ovd-acts">' +
 				'<button type="button" class="ovd-rowbtn" data-act="detail" data-mac="' + esc(c.mac) + '"' +
 				(blocked ? ' disabled' : '') + '>' + _('详情') + '</button>' +
-				/* 认证按钮排在详情后面第二位：只有在线客户端可点（ndsctl auth 的前提） */
+				/* 认证按钮排在详情后面第二位：只有在线客户端可点（ndsctl auth 的前提）。
+				 * 文案按身份区分：已认证=变更认证，可信任/自动认证=手动认证，其余=认证。 */
 				'<button type="button" class="ovd-rowbtn" data-act="auth" data-mac="' + esc(c.mac) + '"' +
-				(!c.online ? ' disabled' : '') + '>' + _('认证') + '</button>' +
+				(!c.online ? ' disabled' : '') + '>' + authBtnLabel(tg[0]) + '</button>' +
 				'<button type="button" class="ovd-rowbtn" data-act="' + preBtnAct + '" data-mac="' + esc(c.mac) + '"' +
 				preBtnPre + '>' + preBtnLabel + '</button>' +
 				'<button type="button" class="ovd-rowbtn" data-act="' + trustAct + '" data-mac="' + esc(c.mac) + '"' +
@@ -1579,14 +1593,20 @@ return view.extend({
 		}
 
 		function performAction(act, row) {
-			stageAction(act, row.mac).then(function () {
-				/* 暂存成功后立即登记本地身份并先重绘一次，标签当场跟随；
+			/* 解除认证=纯运行时踢下线，不需要重启 NDS：直接调后端 immediate，
+			 * 不进「未保存的配置」。名单类动作（自动认证/可信任/拉黑等）要改
+			 * 配置并重启，仍走 stageAction 暂存，等「保存并应用」统一生效。 */
+			var job = (act === 'deauth')
+				? CPD.api('overview', 'client_action', [act, row.mac])
+				: stageAction(act, row.mac);
+			job.then(function () {
+				/* 操作成功后立即登记本地身份并先重绘一次，标签当场跟随；
 				 * 随后的 refresh 会用同一份覆盖重新套上，5 秒轮询不回滚。 */
 				setLocalIdentity(act, row.mac);
 				renderList();
 				refresh();
 			}, function (e) {
-				CPD.notify(CPD.errText(e, _('记录失败')), 'err');
+				CPD.notify(CPD.errText(e, _('操作失败')), 'err');
 			});
 		}
 
@@ -1623,9 +1643,9 @@ return view.extend({
 		/* 二次确认遮罩：参数弹窗点「确定」后叠在它上面。点「取消」只退这一层，
 		 * 参数编辑弹窗原样保留、填的值不丢（一层一层退）。 */
 		var authConfirmMask = E('div', { 'class': 'ovd-mask confirm' }, E('div', {
-			'class': 'ovd-dialog dtl', 'role': 'dialog', 'aria-modal': 'true'
+			'class': 'ovd-dialog acfm', 'role': 'dialog', 'aria-modal': 'true'
 		}, [
-			E('div', { 'class': 'ovd-dhead' }, [E('h3', {}, _('确认认证'))]),
+			/* 认证二次确认只保留一句正文：无标题、内容区上下无分隔线 */
 			E('div', { 'class': 'ovd-dbody' }, [
 				E('p', { 'id': 'ovd-auth-warn', 'style': 'line-height:1.7' }, '')
 			]),
@@ -1719,8 +1739,12 @@ return view.extend({
 			if (args && row) stageAuth(args, row);
 		}
 
-		/* 已认证 / 自动认证 / 可信任三类要说明再次认证的影响；黑名单、未认证不弹 */
+		/* 五类客户端点认证都弹二次确认，各自说明本次认证的影响。
+		 * 留空参数用全局默认兜底，所以空值也照常弹、照常执行。 */
 		var AUTH_CONFIRM_TEXT = {
+			't-unauth': function () {
+				return _('确定加入认证？');
+			},
 			't-auth': function () {
 				return _('当前客户端已认证，再次认证将会使用新设置。');
 			},
@@ -1729,6 +1753,9 @@ return view.extend({
 			},
 			't-trusted': function () {
 				return _('当前客户端为可信任状态，再次认证会把客户端移出可信任状态，并在此次认证结束后，不会再被列为可信任状态。');
+			},
+			't-black': function () {
+				return _('当前客户端为黑名单，认证将会把客户端移出黑名单，并在此次认证结束后，不会再被加入黑名单。');
 			}
 		};
 
@@ -1748,29 +1775,28 @@ return view.extend({
 				}
 				args.push(ed.row.arg + '=' + v);
 			}
+			/* 五类客户端无条件弹二次确认：留空用全局默认值兜底，也算有效变更 */
 			var warn = AUTH_CONFIRM_TEXT[tagOf(authRow)[0]];
-			if (warn) {
-				authPendingArgs = args;
-				var wp = document.getElementById('ovd-auth-warn');
-				if (wp) wp.textContent = warn();
-				authConfirmMask.classList.add('on');
-				modalEnter();
-				return;
-			}
-			stageAuth(args, authRow);
+			authPendingArgs = args;
+			var wp = document.getElementById('ovd-auth-warn');
+			if (wp) wp.textContent = warn ? warn() : _('确定加入认证？');
+			authConfirmMask.classList.add('on');
+			modalEnter();
+			return;
 		}
 
-		/* B 方案：参数、移出名单、踢掉、认证命令全部暂存；
-		 * 只有点「保存并应用」才由后端一次性执行这一串动作。 */
+		/* 认证按钮的三个动作按「是否要重启 NDS」分流：
+		 *   ① 移出名单（自动认证/可信任/黑名单）—— 改配置要重启，暂存，等保存并应用；
+		 *   ② 踢掉现有会话 —— ndsctl deauth 运行时动作，直接生效；
+		 *   ③ 按新参数认证 —— ndsctl auth 运行时动作，直接生效。
+		 * so 点确定后会话当场按新参数重建，只有名单变更要等「保存并应用」。 */
 		function stageAuth(args, row) {
 			var lm = String(row.mac).toLowerCase();
 			var kind = tagOf(row)[0];
-			var vals = [];
-			for (var i = 1; i < args.length; i++) vals.push(String(args[i]).split('=')[1]);
-			var token = lm + '|' + vals.join('|') + '|' + Date.now().toString(36);
+			var needsUnlist = (kind === 't-pre' || kind === 't-trusted' || kind === 't-black');
 			var p = Promise.resolve(null);
-			/* 自动认证 / 可信任 / 黑名单：先摘对应名单，避免重启后又被自动登录 */
-			if (kind === 't-pre' || kind === 't-trusted' || kind === 't-black') {
+			/* ① 需要重启的移名单操作照旧暂存 */
+			if (needsUnlist) {
 				var opt = kind === 't-pre' ? 'preemptivemac' :
 					kind === 't-trusted' ? 'trustedmac' : 'blockedmac';
 				p = p.then(function () {
@@ -1783,25 +1809,23 @@ return view.extend({
 					});
 				});
 			}
-			/* 未认证没有会话可解除：只暂存认证命令，不写踢掉待办。
-			 * 其余四类先踢掉现有会话再按新参数认证。 */
+			/* ② 未认证没有会话可解除；其余四类先踢掉在线会话（直接生效） */
 			if (kind !== 't-unauth') {
 				p = p.then(function () {
-					return CPD.stageListEdit('zone_detect', 'main', 'pending_deauth', function (arr) {
-						return arr.concat([CPD.deauthToken(lm)]);
-					});
+					return CPD.api('overview', 'client_action', ['deauth', lm]);
 				});
 			}
+			/* ③ ndsctl auth 立即按新参数认证（直接生效） */
 			p = p.then(function () {
-				return CPD.stageListEdit('zone_detect', 'main', 'pending_auth', function (arr) {
-					return arr.concat([token]);
-				});
+				return CPD.api('overview', 'client_auth', args);
 			}).then(function () {
 				closeAuth();
-				CPD.notify(_('已暂存认证，点击「保存并应用」后执行'), 'ok');
+				CPD.notify(needsUnlist
+					? _('已执行认证；移出名单将在「保存并应用」后生效')
+					: _('已执行认证'), 'ok');
 				refresh();
 			}, function (e) {
-				CPD.notify(CPD.errText(e, _('暂存认证失败')), 'err');
+				CPD.notify(CPD.errText(e, _('认证失败')), 'err');
 			});
 		}
 

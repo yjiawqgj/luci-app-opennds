@@ -2064,13 +2064,27 @@ ov_client_action() { # $1=action $2=mac
 	case "$action" in
 		deauth)
 			acquire_lock
-			# 先踢下线，再撤掉它的免认证条目并落盘（否则重连又自动登录）
+			# 先踢下线，再撤免认证/可信任条目并落盘（否则重连又自动登录）。
+			# 双向一致（2026-11-20 用户口径）：解除认证同时清 preemptivemac 和
+			# trustedmac —— 之前走前端 stageAction 暂存时就是这么做的，改直连后
+			# 必须在这里补齐，否则可信任客户端被踢后会被重新自动登录。
 			ndsctl_mac deauth "$lm"
+			ndsctl_mac untrust "$lm"
 			ov_load_lists
 			e=$(entry_for_mac "$PM_LIST" "$lm")
+			local pm_changed=0 tr_changed=0
 			if [ -n "$e" ]; then
 				uci del_list 'opennds.@opennds[0].preemptivemac'="$e" 2>/dev/null
+				pm_changed=1
+			fi
+			if mac_in_tr "$lm"; then
+				uci del_list 'opennds.@opennds[0].trustedmac'="$lm" 2>/dev/null
+				tr_changed=1
+			fi
+			if [ "$pm_changed$tr_changed" != '00' ]; then
 				uci commit opennds || out_err '写入配置失败'
+			fi
+			if [ "$pm_changed" = '1' ]; then
 				remove_preauth_queue "$lm"
 			fi
 			cpd_log_event '操作' "$_ev" "$lm" $_peer '—'

@@ -91,7 +91,10 @@ echo '== C6 前端全链路静态断言 =='
 V="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_manager"
 assert_has "$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/opennds_manager/common.js" 'deauthToken: function (mac)' '公共令牌函数存在'
 n=$(grep -c 'arr.concat(\[CPD.deauthToken(lm)\])' "$V/overview.js" 2>/dev/null)
-[ "$n" = '4' ] && echo '  OK   解除认证/取消信任/解除自动认证/认证四处都写令牌' || { echo "  FAIL 令牌写入处数=$n"; fail=1; }
+[ "$n" = '3' ] && echo '  OK   解除认证/取消信任/解除自动认证三处写令牌（认证已改直连）' || { echo "  FAIL 令牌写入处数=$n"; fail=1; }
+# 认证的踢下线改为直连 client_action，不再写 pending_deauth
+grep -q "CPD.api('overview', 'client_action', \['deauth', lm\])" "$V/overview.js" &&
+	echo '  OK   认证踢下线直连后端' || { echo '  FAIL 认证踢下线未直连'; fail=1; }
 assert_has "$V/exempt.js" 'return stageDeauthFor(\[mac\])' '可信任页移除身份时同时写踢下线待办'
 assert_has "$V/exempt.js" 'stageDeauthFor(removed)' '可信任页整表编辑移除多客户端也写待办'
 assert_has "$V/autoauth.js" 'stageDeauthFor(removed)' '自动认证页整表编辑移除多客户端也写待办'
