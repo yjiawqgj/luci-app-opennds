@@ -5849,11 +5849,13 @@ log_path_val() { # 空=/tmp 默认
 log_file_val() { printf '%s/%s' "$(log_path_val)" "$LOG_FILE_NAME"; }
 
 log_status() {
-	local path file lines='' sep='' ln retain_mp retain_cfg=0
+	local path file lines='' sep='' ln retain_mp retain_cfg=0 debug_log
 	path=$(log_path_val)
 	file=$(log_file_val)
 	retain_mp=$(uci_val 'opennds.@opennds[0].log_mountpoint' '')
 	case "$retain_mp" in '' | /tmp | /tmp/*) retain_cfg=0 ;; *) retain_cfg=1 ;; esac
+	debug_log=$(uci_val 'zone_detect.main.debug_log' '0')
+	case "$debug_log" in 1) ;; *) debug_log=0 ;; esac
 	if [ -f "$file" ]; then
 		while IFS= read -r ln; do
 			[ -n "$ln" ] || continue
@@ -5861,9 +5863,9 @@ log_status() {
 			sep=','
 		done < "$file"
 	fi
-	printf '{"ok":1,"path":"%s","file":"%s","retainConfigured":%s,"lines":[%s]}\n' \
+	printf '{"ok":1,"path":"%s","file":"%s","retainConfigured":%s,"debugLog":%s,"lines":[%s]}\n' \
 		"$(json_escape "$(uci_val 'zone_detect.main.log_path' '')")" \
-		"$(json_escape "$file")" "$retain_cfg" "$lines"
+		"$(json_escape "$file")" "$retain_cfg" "$debug_log" "$lines"
 }
 
 log_set_path() { # $1=新路径（空=/tmp）
@@ -5905,11 +5907,21 @@ log_finish_migrate() {
 }
 
 log_clear() {
-	local file
+	# $1=视图（log=普通日志 / debug=调试日志）。清理只对当前视图生效：
+	# 另一来源的行整段保留，只把本视图的行删掉，再留一条清理记录。
+	local file tmp view="${1:-log}"
 	file=$(log_file_val)
-	# 先清空，再记一条"日志清理"事件：清完日志里留一行，用户能追溯何时清过。
-	: > "$file" 2>/dev/null || out_err '清空日志失败'
-	cpd_log_event '操作' '日志清理' '—' '—' '—' '手动清理全部日志'
+	tmp="$file.tmp.$$"
+	if [ "$view" = 'debug' ]; then
+		grep -vF '|调试|' "$file" > "$tmp" 2>/dev/null || true
+		cat "$tmp" > "$file" 2>/dev/null || out_err '清理调试日志失败'
+		cpd_log_event '调试' '清理调试日志' '—' '—' '—' '手动清理调试日志'
+	else
+		grep -F '|调试|' "$file" > "$tmp" 2>/dev/null || true
+		cat "$tmp" > "$file" 2>/dev/null || out_err '清空日志失败'
+		cpd_log_event '操作' '日志清理' '—' '—' '—' '手动清理日志'
+	fi
+	rm -f "$tmp" 2>/dev/null
 	printf '{"ok":1}\n'
 }
 
@@ -6540,6 +6552,48 @@ run_worker() {
 	return 0
 }
 
+# 概览页「认证」走暂存：待办记在 zone_detect.main.pending_auth，格式
+# MAC|时长|上传速率|下载速率|上传配额|下载配额|一次性令牌。
+# 名单变更已随本次 commit 落盘、NDS 已重启、当前会话已被踢掉，这里才
+# 真正执行排队的 ndsctl auth；成功清待办，失败留着下次应用重试。
+auth_pending_apply() {
+	local e lm rest st ur dr uq dq fail='' n done
+	local retry="${AUTH_RETRY:-2}" gap="${AUTH_RETRY_GAP:-3}"
+	for e in $(list_of 'zone_detect.main.pending_auth'); do
+		[ -n "$e" ] || continue
+		lm=$(mac_lower "${e%%|*}")
+		rest="${e#*|}"
+		st="${rest%%|*}"; rest="${rest#*|}"
+		ur="${rest%%|*}"; rest="${rest#*|}"
+		dr="${rest%%|*}"; rest="${rest#*|}"
+		uq="${rest%%|*}"; rest="${rest#*|}"
+		dq="${rest%%|*}"
+		[ -n "$lm" ] || continue
+		case "$st$ur$dr$uq$dq" in '' | *[!0-9]*) fail="$fail $e"; continue ;; esac
+		done=''
+		n=0
+		while [ "$n" -lt "$retry" ]; do
+			[ "$n" -gt 0 ] && sleep "$gap"
+			if nds_running; then
+				if ndsctl auth "$lm" "$st" "$ur" "$dr" "$uq" "$dq" '' >/dev/null 2>&1; then
+					done=1
+				elif ndsctl auth "$(mac_upper "$lm")" "$st" "$ur" "$dr" "$uq" "$dq" '' >/dev/null 2>&1; then
+					done=1
+				fi
+			fi
+			[ -n "$done" ] && break
+			n=$((n + 1))
+		done
+		[ -n "$done" ] || fail="$fail $e"
+	done
+	uci -q delete 'zone_detect.main.pending_auth' 2>/dev/null
+	for e in $fail; do
+		uci -q add_list 'zone_detect.main.pending_auth'="$e" 2>/dev/null
+	done
+	uci commit zone_detect 2>/dev/null
+	return 0
+}
+
 apply_worker() {
 	if ! worker_lock; then
 		# 已有 worker 在跑：状态文件归它管。这里绝不能写 busy/done，
@@ -6606,6 +6660,9 @@ apply_worker() {
 			fi
 		fi
 	fi
+	# ②b 概览页暂存认证：名单已落盘、会话已踢掉、NDS 已按新配置重启，
+	#     到这里才执行排队的 ndsctl auth（与纯开关/重启请求互不影响）。
+	auth_pending_apply
 	# ③ 收尾前再捞一遍晚到的开关/重启请求：worker 干活（重启要十几秒）期间，
 	#    用户可能又应用了一次开关或重启操作，它的请求等 worker 完事才执行。
 	#    上限 3 轮防失控；没有新请求就立刻出去。
@@ -7007,7 +7064,7 @@ case "$PAGE" in
 		case "$SUB" in
 			status) log_status ;;
 			set_path) log_set_path "$1" ;;
-			clear) log_clear ;;
+			clear) log_clear "$1" ;;
 			*) out_err "log：未知子命令 $SUB" ;;
 		esac
 		;;

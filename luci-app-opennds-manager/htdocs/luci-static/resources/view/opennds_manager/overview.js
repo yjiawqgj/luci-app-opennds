@@ -119,6 +119,7 @@ var CSS = '\
 .ovd-empty{text-align:center;color:#9aa6b2;font-size:12.5px;padding:26px 10px}\
 .ovd-mask{position:fixed;inset:0;overflow-y:auto;overscroll-behavior:contain;background:rgba(22,30,38,.5);display:none;padding:72px 18px 28px;z-index:9999}\
 .ovd-mask.on{display:block}\
+.ovd-mask.confirm{z-index:10000}\
 .ovd-dialog{background:#fff;border-radius:10px;width:100%;max-width:660px;margin:0 auto;box-shadow:0 18px 48px rgba(20,30,40,.24)}\
 .ovd-dialog.dtl{max-width:460px}\
 .ovd-dhead{padding:15px 20px;border-bottom:1px solid #d7dde3;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}\
@@ -1619,8 +1620,23 @@ return view.extend({
 				E('button', { 'type': 'button', 'class': 'cbi-button cbi-button-positive', 'click': saveAuth }, _('确定'))
 			])
 		]));
+		/* 二次确认遮罩：参数弹窗点「确定」后叠在它上面。点「取消」只退这一层，
+		 * 参数编辑弹窗原样保留、填的值不丢（一层一层退）。 */
+		var authConfirmMask = E('div', { 'class': 'ovd-mask confirm' }, E('div', {
+			'class': 'ovd-dialog dtl', 'role': 'dialog', 'aria-modal': 'true'
+		}, [
+			E('div', { 'class': 'ovd-dhead' }, [E('h3', {}, _('确认认证'))]),
+			E('div', { 'class': 'ovd-dbody' }, [
+				E('p', { 'id': 'ovd-auth-warn', 'style': 'line-height:1.7' }, '')
+			]),
+			E('div', { 'class': 'ovd-dfoot' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': cancelAuthConfirm }, _('取消')),
+				E('button', { 'type': 'button', 'class': 'cbi-button cbi-button-positive', 'click': acceptAuthConfirm }, _('确定'))
+			])
+		]));
 		var authInputs = {};
 		var authRow = null;
+		var authPendingArgs = null;
 
 		function limitRowAuth(row) {
 			var inp = E('input', {
@@ -1683,10 +1699,38 @@ return view.extend({
 
 		function closeAuth() {
 			authMask.classList.remove('on');
+			authConfirmMask.classList.remove('on');
+			authPendingArgs = null;
 			authRow = null;
 			modalLeave();
 		}
 		function cancelAuth() { closeAuth(); }
+		/* 二次确认的「取消」只关这一层，参数弹窗和填的值都留着 */
+		function cancelAuthConfirm() {
+			authConfirmMask.classList.remove('on');
+			authPendingArgs = null;
+			modalLeave();
+		}
+		function acceptAuthConfirm() {
+			var args = authPendingArgs, row = authRow;
+			authConfirmMask.classList.remove('on');
+			authPendingArgs = null;
+			modalLeave();
+			if (args && row) stageAuth(args, row);
+		}
+
+		/* 已认证 / 自动认证 / 可信任三类要说明再次认证的影响；黑名单、未认证不弹 */
+		var AUTH_CONFIRM_TEXT = {
+			't-auth': function () {
+				return _('当前客户端已认证，再次认证将会使用新设置。');
+			},
+			't-pre': function () {
+				return _('当前客户端为自动认证，再次认证将会把客户端移出自动认证，并在此次认证结束后，不会再被自动认证。');
+			},
+			't-trusted': function () {
+				return _('当前客户端为可信任状态，再次认证会把客户端移出可信任状态，并在此次认证结束后，不会再被列为可信任状态。');
+			}
+		};
 
 		function saveAuth() {
 			if (!authRow) return;
@@ -1704,13 +1748,56 @@ return view.extend({
 				}
 				args.push(ed.row.arg + '=' + v);
 			}
-			CPD.api('overview', 'client_auth', args).then(function (j) {
-				if (!j.ok) throw { error: j.error || _('认证失败') };
+			var warn = AUTH_CONFIRM_TEXT[tagOf(authRow)[0]];
+			if (warn) {
+				authPendingArgs = args;
+				var wp = document.getElementById('ovd-auth-warn');
+				if (wp) wp.textContent = warn();
+				authConfirmMask.classList.add('on');
+				modalEnter();
+				return;
+			}
+			stageAuth(args, authRow);
+		}
+
+		/* B 方案：参数、移出名单、踢掉、认证命令全部暂存；
+		 * 只有点「保存并应用」才由后端一次性执行这一串动作。 */
+		function stageAuth(args, row) {
+			var lm = String(row.mac).toLowerCase();
+			var kind = tagOf(row)[0];
+			var vals = [];
+			for (var i = 1; i < args.length; i++) vals.push(String(args[i]).split('=')[1]);
+			var token = lm + '|' + vals.join('|') + '|' + Date.now().toString(36);
+			var p = Promise.resolve(null);
+			/* 自动认证 / 可信任 / 黑名单：先摘对应名单，避免重启后又被自动登录 */
+			if (kind === 't-pre' || kind === 't-trusted' || kind === 't-black') {
+				var opt = kind === 't-pre' ? 'preemptivemac' :
+					kind === 't-trusted' ? 'trustedmac' : 'blockedmac';
+				p = p.then(function () {
+					return CPD.stageListEdit('opennds', '@opennds[0]', opt, function (arr) {
+						var out = arr.filter(function (x) {
+							return opt === 'preemptivemac' ? pmIndexOf([String(x)], lm) >= 0 :
+								String(x).toLowerCase() === lm;
+						});
+						return out.length === arr.length ? null : out;
+					});
+				});
+			}
+			/* 踢掉现有会话；已认证没有名单要摘，也要先踢再按新参数认证 */
+			p = p.then(function () {
+				return CPD.stageListEdit('zone_detect', 'main', 'pending_deauth', function (arr) {
+					return arr.concat([CPD.deauthToken(lm)]);
+				});
+			}).then(function () {
+				return CPD.stageListEdit('zone_detect', 'main', 'pending_auth', function (arr) {
+					return arr.concat([token]);
+				});
+			}).then(function () {
 				closeAuth();
-				CPD.notify(_('已执行认证'), 'ok');
+				CPD.notify(_('已暂存认证，点击「保存并应用」后执行'), 'ok');
 				refresh();
 			}, function (e) {
-				CPD.notify(CPD.errText(e, _('认证失败')), 'err');
+				CPD.notify(CPD.errText(e, _('暂存认证失败')), 'err');
 			});
 		}
 
@@ -2021,9 +2108,14 @@ return view.extend({
 		authMask.addEventListener('click', function (ev) {
 			if (ev.target === authMask) closeAuth();
 		});
+		authConfirmMask.addEventListener('click', function (ev) {
+			if (ev.target === authConfirmMask) cancelAuthConfirm();
+		});
 
 		document.addEventListener('keydown', function (ev) {
 			if (ev.key !== 'Escape') return;
+			/* 二次确认层在最上面：ESC 也只退一层 */
+			if (authConfirmMask.classList.contains('on')) { cancelAuthConfirm(); return; }
 			if (editMask.classList.contains('on')) { closeEdit(); return; }
 			if (authMask.classList.contains('on')) { closeAuth(); return; }
 			if (detailMask.classList.contains('on')) closeDetail();
@@ -2138,6 +2230,7 @@ return view.extend({
 
 		body.appendChild(editMask);
 		body.appendChild(authMask);
+		body.appendChild(authConfirmMask);
 		body.appendChild(detailMask);
 
 		/* 先把骨架画出来（标题、卡片、空表格立刻可见），数据回来再填。

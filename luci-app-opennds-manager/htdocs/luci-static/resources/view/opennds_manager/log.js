@@ -49,6 +49,7 @@ return view.extend({
 			lines: [],       /* 原始结构化行字符串 */
 			path: '',        /* 当前保存位置，空=默认 /tmp */
 			retainConfigured: false,
+			debugLog: false, /* 高级设置「调试日志」是否已开启并应用 */
 			view: 'log'      /* log=日志 / debug=调试 */
 		};
 		var body = E('div', { 'class': 'cpd-page' }, [E('style', {}, CSS)]);
@@ -105,8 +106,12 @@ return view.extend({
 			logBox.innerHTML = '';
 			var lines = visibleLines();
 			if (!lines.length) {
-				logBox.appendChild(E('div', { 'class': 'logempty' },
-					state.view === 'debug' ? _('暂无调试日志（需先在高级设置开启「调试日志」并保存应用）') : _('暂无日志')));
+				var emptyText = _('暂无日志');
+				if (state.view === 'debug') {
+					emptyText = state.debugLog ? _('暂无调试日志。') :
+						_('没有启用调试日志，请在高级设置中启用。');
+				}
+				logBox.appendChild(E('div', { 'class': 'logempty' }, emptyText));
 				return;
 			}
 			var frag = document.createDocumentFragment();
@@ -144,15 +149,19 @@ return view.extend({
 			});
 		}
 		function doClear() {
-			CPD.confirm(null, _('确认清理全部日志？'), _('确定'), true, function () {
-				CPD.api('log', 'clear').then(function (j) {
-					if (!j.ok) { CPD.toast(j.error || _('清理失败'), 'err'); return; }
-					/* 后端清完会记一条「日志清理」，重新读取才能看到那一行 */
-					return refresh();
-				}).catch(function (e) {
-					CPD.toast((e && e.error) || _('清理失败'), 'err');
+			/* 清理只对当前视图生效：日志视图只清普通日志、调试视图只清调试日志。
+			 * 确认框沿用原生朴素样式，正文一句话。 */
+			var isDebug = (state.view === 'debug');
+			CPD.confirm(null, isDebug ? _('确认清理调试日志？') : _('确认清理日志？'),
+				_('确定'), true, function () {
+					CPD.api('log', 'clear', [state.view]).then(function (j) {
+						if (!j.ok) { CPD.toast(j.error || _('清理失败'), 'err'); return; }
+						/* 后端清完会留一条清理记录，重新读取才能看到 */
+						return refresh();
+					}).catch(function (e) {
+						CPD.toast((e && e.error) || _('清理失败'), 'err');
+					});
 				});
-			});
 		}
 
 		function refresh(preservePath) {
@@ -161,6 +170,7 @@ return view.extend({
 				state.lines = j.lines || [];
 				state.path = j.path || '';
 				state.retainConfigured = (j.retainConfigured === 1 || j.retainConfigured === true);
+				state.debugLog = (j.debugLog === 1 || j.debugLog === true);
 				if (!preservePath && pathInput.value !== state.path) pathInput.value = state.path;
 				syncWarn();
 				renderAll();
