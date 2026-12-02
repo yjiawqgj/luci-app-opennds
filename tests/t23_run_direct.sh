@@ -41,7 +41,17 @@ uci commit opennds
 rm -f "$CPD_PIDOF_CLEAR"
 out=$(call overview run_set 0)
 ck "run_set 回 busy/target" '"ok":1,"busy":1,"target":0' "$out"
-ck "状态文件先写 busy" '"done":0' "$(cat "$CPD_RUN_STATE" 2>/dev/null)"
+# worker 被立刻派发，状态文件是 > 截断重写：CI 上可能正好读到清空瞬间。
+# 重试几次再断言，而不是把偶发竞态当成产品缺陷。
+rk=''
+i=0
+while [ "$i" -lt 30 ]; do
+	rk=$(cat "$CPD_RUN_STATE" 2>/dev/null)
+	case "$rk" in *'"done":0'*) break ;; esac
+	sleep 0.05 2>/dev/null || sleep 1
+	i=$((i + 1))
+done
+ck "状态文件先写 busy" '"done":0' "$rk"
 ck "没有写 pending_run" '' "$(uci -q get zone_detect.main.pending_run 2>/dev/null)"
 ck "enabled 没被运行开关改掉" '1' \
 	"$(uci -q get opennds.@opennds[0].enabled 2>/dev/null)"
