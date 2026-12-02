@@ -22,6 +22,7 @@ out=$(call settings status)
 ck "设置页 status ok" '"ok":1' "$out"
 ck "keepOnUninstall 默认 1" '"keepOnUninstall":1' "$out"
 ck "maxPageSize 字段存在" '"maxPageSize":"' "$out"
+ck "debugLog 默认 0（关闭）" '"debugLog":0' "$out"
 
 echo "== C. 前端操作写结构化事件 =="
 # 通过 uci 把 log_path 设好后，模拟一次事件写入（用 api 内部函数不便，
@@ -48,7 +49,15 @@ echo "== E. 清空日志 =="
 out=$(call log clear)
 ck "clear 返回 ok" '"ok":1' "$out"
 out=$(call log status)
-ck "清空后 lines 为空" '"lines":[]' "$out"
+# 清完保留一行"日志清理"记录，便于追溯何时清过
+ck "清空后留一行日志清理记录" '日志清理' "$out"
+
+echo "== E2. 超 1000 行自动清理（静态 + 独立沙箱）=="
+# 静态：后端两个写日志点都要接 cpd_log_trim，且 trim 里写"自动清理"
+sed -n '/^cpd_log_trim()/,/^}/p' "$API" | grep -q '自动清理' &&
+	echo '  OK   后端 cpd_log_trim 记自动清理' || { echo '  FAIL 后端未记自动清理'; fail=1; }
+grep -q "自动清理" "$REPO/luci-app-opennds-manager/root/usr/lib/opennds/cpd_event_logger.sh" &&
+	echo '  OK   回调脚本记自动清理' || { echo '  FAIL 回调脚本未记自动清理'; fail=1; }
 
 echo "== F. 非法路径拒绝 =="
 out=$(call log set_path 'relative/path')
@@ -89,14 +98,23 @@ grep -q 'keep_on_uninstall' "$REPO/luci-app-opennds-manager/Makefile" && echo " 
 
 echo "== J. 设置页新项（前端静态） =="
 SETJS="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_manager/settings.js"
-for kw in 最大页面限制 max_page_size 插件相关 keep_on_uninstall; do
+for kw in 最大页面限制 max_page_size 插件相关 keep_on_uninstall 调试日志 debugLog; do
 	grep -q "$kw" "$SETJS" && echo "  OK   设置页含 $kw" || { echo "  FAIL 设置页缺 $kw"; fail=1; }
 done
+# 调试日志开关走 UCI 暂存，保存应用后才生效
+grep -q "stageUci('zone_detect', 'main', 'debug_log'" "$SETJS" &&
+	echo '  OK   调试日志走 UCI 暂存' || { echo '  FAIL 调试日志未走暂存'; fail=1; }
 
 echo "== K. 调试日志插桩 =="
 for kw in 'cpd_debug()' '开关请求' '先摘 procd 托管' '停止轮次开始' 'worker 收尾' '实例判定'; do
 	grep -q "$kw" "$API" && echo "  OK   后端含调试点 $kw" || { echo "  FAIL 后端缺调试点 $kw"; fail=1; }
 done
+# 调试日志默认关闭：cpd_debug 只认值=1，其它（含缺省）一律不记
+sed -n '/^cpd_debug()/,/^}/p' "$API" | grep -q 'case "$on" in 1)' &&
+	echo '  OK   调试日志默认关闭（仅值=1才记录）' || { echo '  FAIL 调试日志默认未关闭'; fail=1; }
+# 模拟用户在设置页打开并保存应用后的 UCI 值
+mkdir -p "$MOCK_UCI_ROOT/zone_detect/main"
+printf '1\n' >"$MOCK_UCI_ROOT/zone_detect/main/debug_log"
 # 真跑一次关闭，等后台 worker 把调试行写进日志
 out=$(call overview run_set 0)
 ck "run_set 返回 ok" '"ok":1' "$out"
@@ -114,6 +132,12 @@ grep -q '保存位置已更新' "$VIEW" && { echo "  FAIL 仍有按钮后提示"
 grep -q "join(' | ')" "$VIEW" && echo "  OK   日志七字段统一分隔" || { echo "  FAIL 日志字段未统一分隔"; fail=1; }
 sed -n '/^log_set_path()/,/^}/p' "$API" | grep -q 'uci_w commit' && { echo "  FAIL log_set_path 仍直接落盘"; fail=1; } || echo "  OK   log_set_path 不直接落盘"
 [ -s "$MOCK_UCI_DELTA/zone_detect/main/log_path" ] && { echo "  FAIL 后端写了 UCI 增量（应留给前端暂存）"; fail=1; } || echo "  OK   后端未写 UCI，留给前端暂存"
+
+echo "== M. 日志/调试切换按钮 =="
+grep -q "_('日志')" "$VIEW" && echo "  OK   日志按钮存在" || { echo "  FAIL 日志按钮缺失"; fail=1; }
+grep -q "_('调试')" "$VIEW" && echo "  OK   调试按钮存在" || { echo "  FAIL 调试按钮缺失"; fail=1; }
+grep -q "src === '调试'" "$VIEW" && echo "  OK   调试按来源过滤" || { echo "  FAIL 调试未按来源过滤"; fail=1; }
+grep -q "state.view === 'debug'" "$VIEW" && echo "  OK   视图状态切换" || { echo "  FAIL 视图状态未切换"; fail=1; }
 
 # 恢复默认路径以免影响后续用例（同一沙箱进程内）
 done_report

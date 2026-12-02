@@ -50,5 +50,17 @@ has "$V/overview.js" 'ctlCacheSave()' '三卡状态写缓存'
 has "$V/overview.js" 'transitionExpired()' '黄灯存活期超时判断'
 has "$V/overview.js" 'TRANS_TTL = 45000' '黄灯超时阈值'
 
+echo '== D. 正在关闭倒计时 =='
+has "$V/overview.js" 'CLOSE_COUNTDOWN_SEC = 10' '关闭倒计时 10 秒'
+has "$V/overview.js" 'CLOSE_COUNTDOWN_SEC' '倒计时按过渡时间戳计算'
+has "$V/overview.js" 'closeTickTimer = window.setInterval' '倒计时每秒刷新'
+has "$V/overview.js" 'setCloseHintMarquee(statusText)' '倒计时结束切滚动文本'
+
+echo '== E. 分隔线与字号分级 =='
+has "$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/opennds_manager/common.js" \
+	'border-bottom:1px solid var(--line-soft' '配置区之间补分隔线'
+has "$V/overview.js" '.ovd-sec h3{font-size:15px' '概览 section 标题 15px'
+has "$V/settings.js" '.cpd-field h4{font-size:14px' '字段标题 14px（低一级）'
+
 [ "$fail" = '0' ] && echo 't21_page_layout 全部通过' || exit 1
 exit 0

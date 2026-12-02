@@ -65,13 +65,16 @@ _emit() {
 	mkdir -p "$_log_path" 2>/dev/null || return 0
 	printf '%s|%s|%s|%s|%s|%s|%s\n' \
 		"$(_stamp)" "$1" "$2" "${3:--}" "${4:--}" "${5:--}" "${6:--}" >> "$_log_file" 2>/dev/null || return 0
-	# 封顶：超出行数则保留最后 _max_lines 行
+	# 封顶：超出行数则保留最后 _max_lines 行，并记一条"自动清理"事件
 	local n
 	n=$(wc -l < "$_log_file" 2>/dev/null)
 	case "$n" in '' | *[!0-9]*) n=0 ;; esac
 	if [ "$n" -gt "$_max_lines" ]; then
 		local tmp="$_log_file.tmp.$$"
-		tail -n "$_max_lines" "$_log_file" > "$tmp" 2>/dev/null && mv "$tmp" "$_log_file" 2>/dev/null
+		tail -n "$_max_lines" "$_log_file" > "$tmp" 2>/dev/null && mv "$tmp" "$_log_file" 2>/dev/null || return 0
+		printf '%s|%s|%s|%s|%s|%s|%s\n' \
+			"$(_stamp)" '操作' '自动清理' '—' '—' '—' \
+			"超过 $_max_lines 行，保留最近 $_max_lines 行" >> "$_log_file" 2>/dev/null
 	fi
 }
 

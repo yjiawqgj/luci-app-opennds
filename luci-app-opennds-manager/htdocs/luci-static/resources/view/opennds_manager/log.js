@@ -38,17 +38,21 @@ return view.extend({
 .saveloc .cpd-input{width:auto;flex:1 1 260px;max-width:420px;font-family:ui-monospace,Consolas,monospace;font-size:13px}\
 .savehint{font-size:12.5px;line-height:1.5}\
 .savehint.ok{color:#2e7d4f}.savehint.err{color:#c94848}\
-.logactions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px}\
-@media(max-width:640px){.logbox{height:60vh;font-size:12px}.logactions .cbi-button{flex:1 1 0}}\
+.logactions{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}\
+.logtabs{display:flex;gap:6px;flex:none}\
+.logtabs .cbi-button.on{background:#2274a5;border-color:#2274a5;color:#fff}\
+.logright{display:flex;gap:8px;flex-wrap:wrap}\
+@media(max-width:640px){.logbox{height:60vh;font-size:12px}.logactions .cbi-button{flex:1 1 0}.logtabs,.logright{width:100%}}\
 ';
 		var MAX_LINES = 1000;
 		var state = {
 			lines: [],       /* 原始结构化行字符串 */
 			path: '',        /* 当前保存位置，空=默认 /tmp */
-			retainConfigured: false
+			retainConfigured: false,
+			view: 'log'      /* log=日志 / debug=调试 */
 		};
 		var body = E('div', { 'class': 'cpd-page' }, [E('style', {}, CSS)]);
-		var logBox, pathInput, saveWarn, retainWarn;
+		var logBox, pathInput, saveWarn, retainWarn, btnLog, btnDebug;
 
 		/* 事件 ←→ 行：结构化 7 段 */
 		function parseLine(s) {
@@ -90,16 +94,32 @@ return view.extend({
 				E('span', { 'class': 'tx' }, textOf(o))
 			]);
 		}
+		function visibleLines() {
+			/* 「日志」显示非调试行；「调试」只显示来源=调试的行 */
+			return state.lines.filter(function (s) {
+				var isDebug = (parseLine(s).src === '调试');
+				return state.view === 'debug' ? isDebug : !isDebug;
+			});
+		}
 		function renderAll() {
 			logBox.innerHTML = '';
-			if (!state.lines.length) {
-				logBox.appendChild(E('div', { 'class': 'logempty' }, _('暂无日志')));
+			var lines = visibleLines();
+			if (!lines.length) {
+				logBox.appendChild(E('div', { 'class': 'logempty' },
+					state.view === 'debug' ? _('暂无调试日志（需先在高级设置开启「调试日志」并保存应用）') : _('暂无日志')));
 				return;
 			}
 			var frag = document.createDocumentFragment();
-			state.lines.slice(-MAX_LINES).forEach(function (s) { frag.appendChild(lineEl(s)); });
+			lines.slice(-MAX_LINES).forEach(function (s) { frag.appendChild(lineEl(s)); });
 			logBox.appendChild(frag);
 			logBox.scrollTop = logBox.scrollHeight;
+		}
+		function switchView(v) {
+			if (state.view === v) return;
+			state.view = v;
+			btnLog.classList.toggle('on', v === 'log');
+			btnDebug.classList.toggle('on', v === 'debug');
+			renderAll();
 		}
 
 		function syncWarn() {
@@ -127,8 +147,8 @@ return view.extend({
 			CPD.confirm(null, _('确认清理全部日志？'), _('确定'), true, function () {
 				CPD.api('log', 'clear').then(function (j) {
 					if (!j.ok) { CPD.toast(j.error || _('清理失败'), 'err'); return; }
-					state.lines = [];
-					renderAll();
+					/* 后端清完会记一条「日志清理」，重新读取才能看到那一行 */
+					return refresh();
 				}).catch(function (e) {
 					CPD.toast((e && e.error) || _('清理失败'), 'err');
 				});
@@ -172,9 +192,14 @@ return view.extend({
 		var sec2 = CPD.section(_('日志记录'), 'Events');
 		logBox = E('div', { 'class': 'logbox', 'role': 'log', 'tabindex': '0' });
 		sec2.appendChild(logBox);
+		btnLog = E('button', { 'class': 'cbi-button on', 'click': function () { switchView('log'); } }, _('日志'));
+		btnDebug = E('button', { 'class': 'cbi-button', 'click': function () { switchView('debug'); } }, _('调试'));
 		sec2.appendChild(E('div', { 'class': 'logactions' }, [
-			E('button', { 'class': 'cbi-button', 'click': refresh }, _('刷新')),
-			E('button', { 'class': 'cbi-button cbi-button-negative', 'click': doClear }, _('清理'))
+			E('div', { 'class': 'logtabs' }, [btnLog, btnDebug]),
+			E('div', { 'class': 'logright' }, [
+				E('button', { 'class': 'cbi-button', 'click': refresh }, _('刷新')),
+				E('button', { 'class': 'cbi-button cbi-button-negative', 'click': doClear }, _('清理'))
+			])
 		]));
 		body.appendChild(sec2);
 

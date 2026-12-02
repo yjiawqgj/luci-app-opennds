@@ -16,7 +16,7 @@ var CPD = null;
 var CSS = '\
 .ovd-page{max-width:none;width:100%;padding:18px 4px 60px;color:#222a31}\
 .ovd-sec{padding:18px 0 6px}\
-.ovd-sec h3{font-size:16px;font-weight:650;margin:0 0 4px}\
+.ovd-sec h3{font-size:15px;font-weight:650;margin:0 0 4px}\
 .ovd-divider{border:0;border-top:1px solid #d7dde3;margin:8px 0 0}\
 .ovd-status-line{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 0 2px}\
 .ovd-dot{width:10px;height:10px;border-radius:50%;background:#2e9468;box-shadow:0 0 0 3px #e4f4ec;flex:none}\
@@ -263,14 +263,18 @@ return view.extend({
 			clearCloseHintTimer();
 			try { sessionStorage.removeItem(TRANS_KEY); } catch (e) {}
 		}
-		/* 关闭方向：满 5 秒还没确认关掉，把「正在关闭」换成提示语，
-		 * 免得用户反复点。过渡结束/转向时清掉定时器。 */
+		/* 关闭方向：「正在关闭」后面带 10 秒倒计时；倒计时结束仍未确认关掉，
+		 * 状态文字换成循环滚动提示语，免得用户反复点。
+		 * 过渡结束/转向时清掉定时器。 */
+		var CLOSE_COUNTDOWN_SEC = 10;
 		var closeHintTimer = null;
 		var closeEnterTimer = null;
+		var closeTickTimer = null;
 		var closeHinted = false;
 		function clearCloseHintTimer() {
 			if (closeHintTimer) { window.clearTimeout(closeHintTimer); closeHintTimer = null; }
 			if (closeEnterTimer) { window.clearTimeout(closeEnterTimer); closeEnterTimer = null; }
+			if (closeTickTimer) { window.clearInterval(closeTickTimer); closeTickTimer = null; }
 			closeHinted = false;
 		}
 		/* 跑马灯：往状态文字容器里放两份相同提示，中间用 CSS 的段间距隔开。
@@ -610,22 +614,32 @@ return view.extend({
 				runSwitch.className = 'ovd-switch busy' + (closing ? ' off' : '');
 				runSwitch.setAttribute('aria-checked', closing ? 'false' : 'true');
 				if (closing) {
-					/* 前 5 秒照常显示「正在关闭」；满 5 秒仍未关掉，状态文字
-					 * 本身换成提示语。按本次过渡的开始时间戳算，刷新回来也不会
-					 * 从头再等 5 秒。 */
-					if (closeHinted) {
-						setCloseHintMarquee(statusText);
+					/* 「正在关闭」后面带 10 秒倒计时；倒计时结束仍未关掉，
+					 * 状态文字换成循环滚动提示语。按本次过渡的开始时间戳算，
+					 * 刷新回来也不会从头再等 10 秒。 */
+					var elapsed = transitionTs ? (Date.now() - transitionTs) : 0;
+					var left = Math.ceil((CLOSE_COUNTDOWN_SEC * 1000 - elapsed) / 1000);
+					if (left <= 0) {
+						if (!closeHinted) {
+							closeHinted = true;
+							setCloseHintMarquee(statusText);
+						}
 					} else {
 						statusText.className = 'ovd-ctrl-text busy';
-						statusText.textContent = _('正在关闭');
-						if (!closeHintTimer) {
-							var elapsed = transitionTs ? (Date.now() - transitionTs) : 0;
-							closeHintTimer = window.setTimeout(function () {
-								closeHintTimer = null;
+						statusText.textContent = _('正在关闭') + '（' + left + ' 秒）';
+						if (!closeTickTimer) {
+							closeTickTimer = window.setInterval(function () {
 								if (transition !== 'off') return;
-								closeHinted = true;
-								setCloseHintMarquee(statusText);
-							}, Math.max(0, 5000 - elapsed));
+								var e2 = transitionTs ? (Date.now() - transitionTs) : 0;
+								var l2 = Math.ceil((CLOSE_COUNTDOWN_SEC * 1000 - e2) / 1000);
+								if (l2 <= 0) {
+									if (closeTickTimer) { window.clearInterval(closeTickTimer); closeTickTimer = null; }
+									closeHinted = true;
+									setCloseHintMarquee(statusText);
+								} else {
+									statusText.textContent = _('正在关闭') + '（' + l2 + ' 秒）';
+								}
+							}, 250);
 						}
 					}
 				} else {

@@ -109,6 +109,7 @@ return view.extend({
 			retainEnabled: 'default', retainPath: '',
 			maxPageSize: '',
 			keepOnUninstall: true,
+			debugLog: false,
 			snapshot: null
 		};
 		var body = E('div', { 'class': 'cpd-page' }, [
@@ -116,7 +117,7 @@ return view.extend({
 		]);
 		var portalBox, fupBox, ifaceBox, switchBtn, switchLabel, fupOffHint, restoreUploaded;
 		var retainSelect, retainPathBox, retainPathInput;
-		var maxPageSizeInput, keepBtn, keepLabel;
+		var maxPageSizeInput, keepBtn, keepLabel, debugBtn, debugLabel;
 		var basicPanel, advancedPanel, modeBtns = {};
 		var quotaBox, quotaHint, quotaInputs = {};
 		/* 公平使用策略速率输入框下方的就地错误提示（上传 / 下载各一个） */
@@ -253,6 +254,27 @@ return view.extend({
 
 		/* ---------- 高级 ---------- */
 		function buildAdvanced() {
+			/* 调试日志：默认关闭；只暂存，点「保存并应用」后才真正写 UCI 生效。
+			 * 后端 cpd_debug 只在 debug_log=1 时记录，日志页点「调试」才显示。 */
+			var dsec = CPD.section(_('调试日志'), 'Debug Log');
+			dsec.appendChild(E('p', { 'class': 'cpd-note', 'style': 'line-height:1.7' },
+				_('开启后记录插件运行与启停的详细步骤，供排查问题使用。默认关闭。开启并保存应用后，可在日志页点「调试」查看。')));
+			debugBtn = CPD.switchBtn(false, _('调试日志开关'), function (v) {
+				state.debugLog = v;
+				renderDebug();
+				CPD.stageUci('zone_detect', 'main', 'debug_log',
+					'opt', v ? '1' : '0').then(null, function (e) {
+						CPD.notify(CPD.errText(e, _('暂存配置失败')), 'err');
+					});
+			});
+			debugLabel = E('span', { 'style': 'font-size:13px;font-weight:600' }, '');
+			dsec.appendChild(E('div', {
+				'style': 'display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap'
+			}, [debugBtn, debugLabel]));
+			advancedPanel.appendChild(dsec);
+			state._debugBtn = debugBtn;
+			state._debugLabel = debugLabel;
+
 			/* 流量卸载 */
 			var fsec = CPD.section(_('流量卸载'), 'Flow Offloading');
 			var flowBtn = E('button', {
@@ -456,6 +478,16 @@ return view.extend({
 			if (keepLabel) {
 				keepLabel.textContent = on ? _('保留') : _('清理');
 				keepLabel.style.color = on ? '#2e7d4f' : '';
+			}
+		}
+
+		function renderDebug() {
+			if (!debugBtn) return;
+			var on = !!state.debugLog;
+			debugBtn.setAttribute('aria-checked', on ? 'true' : 'false');
+			if (debugLabel) {
+				debugLabel.textContent = on ? _('已开启') : _('已关闭');
+				debugLabel.style.color = on ? '#2e7d4f' : '';
 			}
 		}
 
@@ -1163,6 +1195,8 @@ return view.extend({
 				/* 卸载保留开关：后端读 zone_detect.keep_on_uninstall，缺键=默认开 */
 				state.keepOnUninstall = (j.keepOnUninstall !== 0 && j.keepOnUninstall !== false
 					&& j.keepOnUninstall !== '0');
+				/* 调试日志开关：后端读 zone_detect.debug_log，缺键=默认关 */
+				state.debugLog = (j.debugLog === 1 || j.debugLog === true || j.debugLog === '1');
 				var c = j.client || {};
 				ALL_NUM_FIELDS.forEach(function (fd) {
 					/* 配置没有这个键或是空的：留空，由 openNDS 用官方默认。 */
@@ -1182,6 +1216,7 @@ return view.extend({
 				renderRetain();
 				if (maxPageSizeInput) maxPageSizeInput.value = state.maxPageSize;
 				renderKeep();
+				renderDebug();
 				renderFupSwitch();
 				renderIfaces();
 				renderMode();

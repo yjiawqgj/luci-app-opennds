@@ -14,7 +14,8 @@ var CSS = '\
 .cpd-head{padding-bottom:14px;border-bottom:1px solid var(--line,#d7dde3)}\
 .cpd-head h2{font-size:18px;font-weight:650;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:0}\
 .cpd-desc{font-size:12.5px;color:var(--muted,#657585);margin-top:6px;line-height:1.6}\
-.cpd-sec{padding:18px 0 6px}\
+.cpd-sec{padding:18px 0 16px;border-bottom:1px solid var(--line-soft,#e9edf0)}\
+.cpd-sec:last-child{border-bottom:0}\
 .cpd-sec h3{font-size:15px;font-weight:650;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:0 0 6px}\
 .cpd-note{font-size:12.5px;color:var(--muted,#657585);line-height:1.65;max-width:920px}\
 .cpd-warnline{font-size:12.5px;color:var(--red,#c94848);line-height:1.65}\

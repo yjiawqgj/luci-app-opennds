@@ -318,6 +318,9 @@ LIBOPENNDS="${LIBOPENNDS:-/usr/lib/opennds/libopennds.sh}"
 # 只执行 start/stop 并把进度写进这个状态文件，前端 1 秒读一次。
 CPD_RUN_STATE="${CPD_RUN_STATE:-/tmp/opennds_manager_run.state}"
 CPD_RUN_LOCK="${CPD_RUN_LOCK:-/var/lock/opennds-manager-run.lock}"
+# 忙态期间晚到的开关请求：只存目标 0/1，由当前 worker 收尾前捞起执行。
+# 这样"点运行还没完就点关闭"不会被丢弃，避免弹「未能完全停止」。
+CPD_RUN_PENDING="${CPD_RUN_PENDING:-/tmp/opennds_manager_run.pending}"
 SELF_PATH="${SELF_PATH:-${0:-/usr/lib/opennds/opennds-manager-api.sh}}"
 service_restart() {
 	SR_RESTARTED=0
@@ -1929,12 +1932,20 @@ ov_run_set() {
 	run_state_read
 	cpd_debug '开关请求' "want=$want busy=$RB_BUSY target=$RB_TARGET done=$RB_DONE 进程=$(nds_running && printf 1 || printf 0)"
 	if [ "$RB_BUSY" = '1' ]; then
-		cpd_debug '忙态拦截' "上一轮 target=$RB_TARGET 仍在执行，未派发新 worker"
+		# 晚到的请求不丢弃：方向不同就排队，由当前 worker 收尾前捞起。
+		# 相同方向重复点击直接忽略（本来就在往那个目标走）。
+		if [ "$want" != "$RB_TARGET" ]; then
+			printf '%s\n' "$want" >"$CPD_RUN_PENDING" 2>/dev/null
+			cpd_debug '忙态排队' "上一轮 target=$RB_TARGET 仍在执行，新目标=$want 已排队，未派发新 worker"
+		else
+			cpd_debug '忙态拦截' "上一轮 target=$RB_TARGET 仍在执行，新目标相同，忽略"
+		fi
 		printf '{"ok":1,"busy":1,"target":"%s"}\n' "$RB_TARGET"
 		return 0
 	fi
 	nds_running && now=1
 	cpd_debug '派发 worker' "want=$want 当前进程=$now"
+	rm -f "$CPD_RUN_PENDING" 2>/dev/null
 	ts=$(date +%s)
 	printf '{"ok":1,"busy":1,"done":0,"target":%s,"running":%s,"phase":"starting","pid":0,"ts":%s}\n' \
 		"$want" "$now" "$ts" >"$CPD_RUN_STATE" 2>/dev/null
@@ -5512,11 +5523,15 @@ EOF2
 	local keep_on_uninstall
 	keep_on_uninstall=$(uci_val 'zone_detect.main.keep_on_uninstall' '1')
 	case "$keep_on_uninstall" in 1) ;; *) keep_on_uninstall=0 ;; esac
-	printf '{"ok":1,"enabled":%s,"portals":{%s},"fupEnabled":%s,"fupCommitted":%s,"fup":{"upAction":"%s","upRate":%s,"downAction":"%s","downRate":%s},"client":{%s},"flowEnabled":%s,"restorePortal":{"configured":%s,"name":"%s","kind":"%s","path":"%s"},"retain":{"enabled":"%s","path":"%s"},"maxPageSize":"%s","keepOnUninstall":%s,"iface":"%s","device":"%s","ifaces":[%s]}\n' \
+	# 调试日志开关：zone_detect 自有键，缺键默认 0（关闭）
+	local debug_log
+	debug_log=$(uci_val 'zone_detect.main.debug_log' '0')
+	case "$debug_log" in 1) ;; *) debug_log=0 ;; esac
+	printf '{"ok":1,"enabled":%s,"portals":{%s},"fupEnabled":%s,"fupCommitted":%s,"fup":{"upAction":"%s","upRate":%s,"downAction":"%s","downRate":%s},"client":{%s},"flowEnabled":%s,"restorePortal":{"configured":%s,"name":"%s","kind":"%s","path":"%s"},"retain":{"enabled":"%s","path":"%s"},"maxPageSize":"%s","keepOnUninstall":%s,"debugLog":%s,"iface":"%s","device":"%s","ifaces":[%s]}\n' \
 		"$(nds_enabled)" "$pj" "$fup_en" "$fup_com" "$upa" "$upr" "$dwa" "$dwr" \
 		"$clj" "$flow_en" "$rp_conf" "$(json_escape "$rp_name")" "$rp_kind" "$(json_escape "$rp_entry")" \
 		"$retain_en" "$(json_escape "$retain_path")" \
-		"$(json_escape "$max_page_size")" "$keep_on_uninstall" \
+		"$(json_escape "$max_page_size")" "$keep_on_uninstall" "$debug_log" \
 		"$(json_escape "$ifc")" "$(json_escape "$dev")" "$ij"
 }
 
@@ -5892,46 +5907,54 @@ log_finish_migrate() {
 log_clear() {
 	local file
 	file=$(log_file_val)
+	# 先清空，再记一条"日志清理"事件：清完日志里留一行，用户能追溯何时清过。
 	: > "$file" 2>/dev/null || out_err '清空日志失败'
+	cpd_log_event '操作' '日志清理' '—' '—' '—' '手动清理全部日志'
 	printf '{"ok":1}\n'
+}
+
+# 日志行数封顶：超过上限只保留最后 1000 行，并记一条"自动清理"事件。
+# $1=日志文件；记事件用裸 printf，避免再走 cpd_log_event 造成递归。
+cpd_log_trim() {
+	local file="$1" n tmp
+	n=$(wc -l < "$file" 2>/dev/null)
+	case "$n" in '' | *[!0-9]*) return 0 ;; esac
+	if [ "$n" -gt 1000 ]; then
+		tmp="$file.tmp.$$"
+		tail -n 1000 "$file" > "$tmp" 2>/dev/null && mv "$tmp" "$file" 2>/dev/null || return 0
+		printf '%s|%s|%s|%s|%s|%s|%s\n' \
+			"$(date '+%Y-%m-%d %H:%M:%S')" '操作' '自动清理' '—' '—' '—' \
+			"超过 1000 行，保留最近 1000 行" >> "$file" 2>/dev/null
+	fi
 }
 
 # 前端操作写事件行：cpd_log_event 来源 事件 MAC IP 连接点 备注
 # 供运行/关闭/重启、拉黑/信任、解除认证等前端操作调用。只追加，不影响主流程。
 cpd_log_event() {
 	local src="$1" ev="$2" mac="$3" ip="$4" zone="$5" note="$6"
-	local file n
+	local file
 	file=$(log_file_val)
 	mkdir -p "$(dirname "$file")" 2>/dev/null || return 0
 	printf '%s|%s|%s|%s|%s|%s|%s\n' \
 		"$(date '+%Y-%m-%d %H:%M:%S')" "$src" "$ev" \
 		"${mac:--}" "${ip:--}" "${zone:--}" "${note:--}" >> "$file" 2>/dev/null || return 0
-	n=$(wc -l < "$file" 2>/dev/null)
-	case "$n" in '' | *[!0-9]*) return 0 ;; esac
-	if [ "$n" -gt 1000 ]; then
-		local tmp="$file.tmp.$$"
-		tail -n 1000 "$file" > "$tmp" 2>/dev/null && mv "$tmp" "$file" 2>/dev/null
-	fi
+	cpd_log_trim "$file"
 }
 
-# 临时调试日志：排查「关闭卡住 / 未能完全停止 / 关完反弹」用。
-# 写进同一个事件日志，来源标「调试」，事件字段=步骤名，备注字段=详情；
-# 日志页原有展示链路不用改就能看到。zone_detect.main.debug_log=0 可关掉。
+# 调试日志：排查「关闭卡住 / 未能完全停止 / 关完反弹」用。
+# 写进同一个事件日志，来源标「调试」，事件字段=步骤名，备注字段=详情。
+# 只有在设置页打开「调试日志」并保存应用（zone_detect.main.debug_log=1）后才记录；
+# 缺省关闭。日志页点「调试」按钮才显示这类行。
 cpd_debug() { # $1=步骤 $2=详情
-	local on file n tmp
+	local on file
 	on=$(uci -q get 'zone_detect.main.debug_log' 2>/dev/null)
-	case "$on" in 0) return 0 ;; esac
+	case "$on" in 1) ;; *) return 0 ;; esac
 	file=$(log_file_val)
 	mkdir -p "$(dirname "$file")" 2>/dev/null || return 0
 	printf '%s|%s|%s|%s|%s|%s|%s\n' \
 		"$(date '+%Y-%m-%d %H:%M:%S')" '调试' "$1" '—' '—' '—' "$2" \
 		>> "$file" 2>/dev/null || return 0
-	n=$(wc -l < "$file" 2>/dev/null)
-	case "$n" in '' | *[!0-9]*) return 0 ;; esac
-	if [ "$n" -gt 1000 ]; then
-		tmp="$file.tmp.$$"
-		tail -n 1000 "$file" > "$tmp" 2>/dev/null && mv "$tmp" "$file" 2>/dev/null
-	fi
+	cpd_log_trim "$file"
 }
 
 # 由 MAC 查 IP / 连接点：优先 DHCP 租约，其次 ndsctl json
@@ -6490,6 +6513,27 @@ run_worker() {
 		cpd_debug 'worker 停止开始' 'rounds=2 stable=3 wait=30'
 		CPD_STOP_ROUNDS=2 CPD_STOP_STABLE=3 CPD_STOP_WAIT=8 stop_fully
 	fi
+	# 收尾前捞起忙态期间晚到的相反目标（如"启动中又点关闭"），
+	# 最多 3 轮防失控；没有新目标就立刻出去。
+	local late=0 p=''
+	while [ "$late" -lt 3 ]; do
+		[ -s "$CPD_RUN_PENDING" ] || break
+		p=$(cat "$CPD_RUN_PENDING" 2>/dev/null)
+		rm -f "$CPD_RUN_PENDING" 2>/dev/null
+		case "$p" in
+			0 | 1) ;;
+			*) break ;;
+		esac
+		[ "$p" != "$want" ] || break
+		cpd_debug 'worker 捞起晚到目标' "本轮=$want 晚到=$p"
+		want="$p"
+		if [ "$want" = '1' ]; then
+			toggle_exec 1
+		else
+			CPD_STOP_ROUNDS=2 CPD_STOP_STABLE=3 CPD_STOP_WAIT=8 stop_fully
+		fi
+		late=$((late + 1))
+	done
 	nds_running && now=1
 	cpd_debug 'worker 收尾' "want=$want now=$now done=1"
 	run_state_write "$want" 1 "$now" 'done'
