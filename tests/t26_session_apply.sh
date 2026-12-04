@@ -73,23 +73,24 @@ fi
 ck "全局待办已删除" '' "$(uci -q get zone_detect.main.session_apply_mode 2>/dev/null)"
 
 echo "== C. 前端口径 =="
-has "$V/settings.js" 'sessionChanged() ? askSessionApply()' '只有会话时长改动才弹确认'
+has "$V/settings.js" 'return stageSessionMode();' '保存并应用时暂存会话应用方式'
+no "$V/settings.js" 'askSessionApply()' '不再弹四按钮确认框'
 for txt in \
-	'更改会话时长不会即时影响已经通过认证并且在认证有效期的客户端。' \
-	'更改：等待已认证客户端认证到期后再次触发认证时应用。' \
-	'立即应用：将会把已通过认证并且在有效期内的客户端解除认证，并让客户端重新触发认证。' \
-	'全局立即应用：将会把已通过认证并且在有效期内的客户端解除认证，包括单独设置会话时长的客户端。'; do
-	has "$V/settings.js" "$txt" "确认文案：$txt"
+	'等待已认证客户端认证到期后再次触发认证时应用。' \
+	'将会把已通过认证并且在有效期内的客户端解除认证，并让客户端重新触发认证。' \
+	'将会把已通过认证并且在有效期内的客户端解除认证，包括单独设置会话时长的客户端。'; do
+	has "$V/settings.js" "$txt" "下拉说明：$txt"
 done
-for btn in '更改' '立即应用' '全局立即应用' '取消'; do
-	has "$V/settings.js" "_('$btn')" "按钮：$btn"
+for opt in '更改' '立即应用' '全局立即应用'; do
+	has "$V/settings.js" "_('$opt')" "下拉项：$opt"
 done
+no "$V/settings.js" "_('取消')" '下拉无取消按钮'
 has "$V/settings.js" 'session_apply_mode' '应用方式写入一次性待办'
 has "$V/overview.js" "if (!state.fupEnabled) return _('未配置公平使用策略')" 'FUP 关闭不显示取消认证'
 has "$V/overview.js" "流量配额（只支持IPV4流量）" '详情流量配额文案'
-has "$V/settings.js" "速率（只支持IPV4流量）" '基础速率文案'
-has "$V/settings.js" "流量配额（只支持IPV4流量）" '基础流量配额文案'
-has "$V/settings.js" "（只支持IPV4流量）" '高级限速选项提示'
+has "$V/settings.js" "限速触发平均阈值（只支持IPV4流量）" '限速触发平均阈值文案'
+has "$V/settings.js" "流量配额（只支持IPV4流量）" '流量配额文案'
+has "$V/settings.js" "（只支持IPV4流量）" 'IPv4 说明提示'
 has "$COMMON" 'name: (e && e.name)' '保留 LuCI 错误名'
 has "$V/overview.js" "e.name === 'SessionError'" '会话过期单独处理'
 has "$V/overview.js" 'sessionInterrupted(); return;' '会话过期不弹失败横幅'

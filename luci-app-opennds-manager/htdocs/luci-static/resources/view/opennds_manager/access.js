@@ -1,8 +1,10 @@
 /*
- * 访问限制· openNDS CPD（LuCI view）
- * 照《访问限制.md》：手动阻止（block 规则）+ 自动阻止（域名/端口框）；
- * 编辑器「保存」只做本区格式校验不请求后端；「保存」= 内存快照；
- * 「应用」= 后端校验 + 写三键 + 重启；只填端口不写域名前后端同口径拦截。
+ * 访问黑/白名单 · openNDS CPD（LuCI view）
+ * 同一张 authenticated_users 清单：
+ *   黑名单 = block 条目 + 自动阻止（blocklist_fqdn_list / blocklist_port_list）
+ *   白名单 = allow 条目 + 末尾 block all 兜底；无「自动允许」（官方无 allowlist 机制）
+ * 两种模式不能同时存在：切换前若当前模式已有配置，弹原生提示要求先清空并保存应用。
+ * 编辑器「确定」只做本区格式校验；「保存」= 后端校验 + uci 增量暂存；「保存并应用」= 原生 commit。
  */
 'use strict';
 'require view';
@@ -18,6 +20,7 @@ return view.extend({
 
 	render: function () {
 		var state = {
+			mode: 'blacklist',
 			manual: '',
 			domains: '',
 			ports: '',
@@ -29,15 +32,16 @@ return view.extend({
 			snapshot: null
 		};
 		var body = E('div', { 'class': 'cpd-page' });
-		var manualPanel, autoPanel, portsInput;
+		var manualPanel, autoPanel, portsInput, manualSec, autoSec;
+		var manualTitle, manualNote, autoTitle;
+		var modeSelect;
 
 		function toast(msg, kind) {
-			CPD.toastCenter(msg, kind); /* 本页/黑名单页同款深色胶囊 */
+			CPD.toastCenter(msg, kind);
 		}
 
 		/* ---------- 校验（编辑器内、不发请求） ---------- */
 		function checkManualLine(line) {
-			/* 每行必须含域名/IP；端口段不支持（决策 #12，完整校验在应用时由后端做） */
 			var tokens = line.split(/\s+/);
 			var hasTarget = tokens.some(function (t) { return /[a-z.]/i.test(t); });
 			var hasRange = tokens.some(function (t) { return /^[0-9]+-[0-9]+$/.test(t); });
@@ -54,7 +58,6 @@ return view.extend({
 		}
 
 		function checkPorts(v) {
-			/* 返回 null=通过，否则错误消息（决策 #8，不算行错误） */
 			if (/[，；]/.test(v)) return _('端口必须使用英文逗号分隔');
 			if (/-/.test(v)) return _('不支持端口范围，请逐个端口写');
 			if (/[^\d,\s]/.test(v)) return _('端口必须是 1-65535 的整数');
@@ -69,43 +72,99 @@ return view.extend({
 			return null;
 		}
 
-		
+		/* ---------- 模式 ---------- */
+		function isWhite() { return state.mode === 'whitelist'; }
+		function hasConfig() {
+			return !!(state.manual.trim() || state.domains.trim() || state.ports.trim());
+		}
+
+		/* 切换模式：先收起编辑框，若当前模式已有配置则拦住，要求先清空并保存应用 */
+		function switchMode(next) {
+			if (next === state.mode) return;
+			if (!syncEditors()) { modeSelect.value = state.mode; return; }
+			if (hasConfig()) {
+				modeSelect.value = state.mode;
+				var ok = E('button', {
+					'type': 'button', 'class': 'btn cbi-button cbi-button-positive',
+					'click': function () { ui.hideModal(); }
+				}, _('确定'));
+				CPD.modal(null, [
+					E('p', {}, _('黑白名单配置不能同时存在，需要先清空原模式配置并保存应用后才可以切换并配置新模式。')),
+					E('div', { 'style': 'margin-top:18px;display:flex;justify-content:flex-end;gap:8px' }, [ok])
+				]);
+				return;
+			}
+			state.mode = next;
+			state.manualEditing = false;
+			state.autoEditing = false;
+			renderMode();
+		}
+
+		function renderMode() {
+			var white = isWhite();
+			modeSelect.value = state.mode;
+			manualTitle.textContent = white ? _('手动允许') : _('手动阻止');
+			manualNote.textContent = white
+				? _('支持域名或者IP；如果填写域名请确保该域名只有一个IP地址，否则该规则将不起作用，建议只配置IP。')
+				: _('支持域名/IP；如果填写域名请确保该域名只有一个IP地址，否则该规则将不起作用，建议只配置IP。');
+			autoSec.style.display = white ? 'none' : '';
+			/* 白名单没有自动允许区，清掉相关状态，避免残留规则被误写 */
+			renderManual();
+			if (!white) renderAuto();
+		}
+
 		/* ---------- 渲染 ---------- */
 		function renderAll() {
 			body.innerHTML = '';
 			body.appendChild(CPD.pageHead(
-				_('访问限制'), 'openNDS',
-				_('只针对已认证和预授权客户端生效，可信任客户端不受此限制。')));
+				_('访问黑/白名单'), 'Access',
+				_('只针对已认证和自动认证的客户端生效，可信任客户端不受此限制。')));
 
-			/* 手动阻止 */
-			var sec1 = CPD.section(_('手动限制'), 'Manual');
-			sec1.appendChild(E('p', { 'class': 'cpd-note' },
-				_('填写域名需要确保域名只有一个IP地址，否则添加规则后将不会生效。不支持端口范围。')));
-			sec1.appendChild(E('p', { 'class': 'cpd-note' },
-				_('每行必须有一个域名或者一个IP地址，域名或者IP地址可以搭配访问协议，即：tcp/udp；也可以搭配端口号。')));
+			/* 模式 */
+			var msec = CPD.section(_('模式'), 'Mode');
+			modeSelect = E('select', {
+				'class': 'cbi-input', 'style': 'min-width:200px;max-width:260px',
+				'change': function () { switchMode(modeSelect.value); }
+			}, [
+				E('option', { value: 'blacklist' }, _('黑名单')),
+				E('option', { value: 'whitelist' }, _('白名单'))
+			]);
+			msec.appendChild(E('div', {
+				'style': 'display:flex;align-items:center;gap:10px;margin-top:14px'
+			}, [
+				E('label', { 'style': 'font-size:13.5px;font-weight:500' }, _('模式')),
+				modeSelect
+			]));
+			body.appendChild(msec);
+
+			/* 手动规则（section 自带 h3 标题，mode 切换时改写它的文字） */
+			manualSec = CPD.section(_('手动阻止'), 'Manual');
+			manualTitle = manualSec.firstChild;
+			manualNote = E('p', { 'class': 'cpd-note' }, '');
+			manualSec.appendChild(manualNote);
 			manualPanel = E('div', {});
-			sec1.appendChild(manualPanel);
-			renderManual();
-			body.appendChild(sec1);
+			manualSec.appendChild(manualPanel);
+			body.appendChild(manualSec);
 
-			/* 自动阻止 */
-			var sec2 = CPD.section(_('自动阻止'), 'Auto');
-			sec2.appendChild(E('p', { 'class': 'cpd-note' },
+			/* 自动规则（白名单隐藏；section 自带 h3 标题） */
+			autoSec = CPD.section(_('自动阻止'), 'Auto');
+			autoTitle = autoSec.firstChild;
+			autoSec.appendChild(E('p', { 'class': 'cpd-note' },
 				_('域名/IP和端口为全匹配模式；端口对所有域名/IP生效。')));
-			sec2.appendChild(E('p', { 'class': 'cpd-note' },
+			autoSec.appendChild(E('p', { 'class': 'cpd-note' },
 				_('只写域名不写端口，会阻止这些域名的所有协议、所有端口；填了端口就只拦这些端口，且只能拦 TCP。只写端口不写域名无法保存——拦截列表靠域名解析填充，没有域名这条规则不会生效。')));
 			if (state.blMode === 'none') {
-				sec2.appendChild(E('div', { 'class': 'cpd-warnbar' },
+				autoSec.appendChild(E('div', { 'class': 'cpd-warnbar' },
 					_('自动阻止不可用：需安装 dnsmasq-full（支持 nftset）。安装后本区配置才会生效。')));
 			} else if (state.blMode === 'ipset') {
-				sec2.appendChild(E('div', { 'class': 'cpd-warnbar' },
+				autoSec.appendChild(E('div', { 'class': 'cpd-warnbar' },
 					_('当前走旧式 ipset 回退，建议升级 dnsmasq-full')));
 			}
 			autoPanel = E('div', {});
-			sec2.appendChild(autoPanel);
-			renderAuto();
-			body.appendChild(sec2);
+			autoSec.appendChild(autoPanel);
+			body.appendChild(autoSec);
 
+			renderMode();
 		}
 
 		function renderManual() {
@@ -186,14 +245,8 @@ return view.extend({
 				'inputmode': 'numeric'
 			});
 			portsInput.value = state.ports;
-			/* 必须实时回写：之前这个框只显示不回写，用户在框里填的端口永远
-			 * 进不了 state.ports，保存后配置里就只有域名没有端口。 */
-			portsInput.addEventListener('input', function () {
-				state.ports = portsInput.value;
-			});
-			portsInput.addEventListener('change', function () {
-				state.ports = portsInput.value;
-			});
+			portsInput.addEventListener('input', function () { state.ports = portsInput.value; });
+			portsInput.addEventListener('change', function () { state.ports = portsInput.value; });
 			autoPanel.appendChild(E('div', { 'class': 'cpd-field' }, [
 				E('label', {}, _('端口')),
 				E('div', { 'class': 'cpd-note', 'style': 'margin-bottom:5px' },
@@ -221,7 +274,7 @@ return view.extend({
 				var err = checkManualLine(lines[i]);
 				if (err) {
 					toast(_('第 %s 行：').format(i + 1) + err, 'warn');
-					return false; /* 不落状态 */
+					return false;
 				}
 			}
 			state.manual = lines.join('\n');
@@ -238,7 +291,7 @@ return view.extend({
 				var err = checkDomainLine(lines[i]);
 				if (err) {
 					toast(_('第 %s 行：').format(i + 1) + err, 'warn');
-					return false; /* 不落状态 */
+					return false;
 				}
 			}
 			state.domains = lines.join('\n');
@@ -247,27 +300,40 @@ return view.extend({
 			return true;
 		}
 
-		/* 编辑框开着就直接点底部保存，是很自然的操作：先把编辑框收进来 */
 		function syncEditors() {
 			if (state.manualEditing && !saveManual(state.taManual)) return false;
-			if (state.autoEditing && !saveAuto(state.taAuto)) return false;
-			if (portsInput) state.ports = portsInput.value;
+			if (state.autoEditing && !isWhite() && !saveAuto(state.taAuto)) return false;
+			if (portsInput && !isWhite()) state.ports = portsInput.value;
 			return true;
 		}
 
 		/* ---------- 保存 / 应用 ---------- */
+		function precheckPorts() {
+			if (isWhite()) return true; /* 白名单无自动区，端口不参与 */
+			var pe = checkPorts(state.ports);
+			if (pe) {
+				toast(pe, 'warn');
+				if (portsInput) portsInput.focus();
+				return false;
+			}
+			return true;
+		}
+
 		function stageAccess() {
-			/* 先过后端校验，把展开后的最终规则落成 uci 暂存 */
+			/* 先过后端校验，把展开后的最终规则落成 uci 暂存。
+			 * 白名单没有自动允许：auto/ports 传空，后端据此忽略自动区。 */
+			var auto = isWhite() ? '' : state.domains;
+			var ports = isWhite() ? '' : state.ports;
 			return CPD.api('access', 'validate', [
+				'mode=' + state.mode,
 				'manual_b64=' + CPD.b64encode(state.manual),
-				'auto_b64=' + CPD.b64encode(state.domains),
-				'ports=' + state.ports
+				'auto_b64=' + CPD.b64encode(auto),
+				'ports=' + ports
 			]).then(function (j) {
-				/* 后端忙返回 {"ok":0,"busy":1}（没有 error 字段），别落进「校验失败」 */
 				if (j && j.busy === 1) throw { error: _('等待上一步完成，请稍候重试') };
 				if (j.error === 'port_only') {
 					toast(_('只填端口不写域名无法保存：没有域名，拦截列表为空，规则不会生效'), 'warn');
-					state.autoEditing = true; /* 展开自动区编辑器 */
+					state.autoEditing = true;
 					renderAuto();
 					throw { silent: true };
 				}
@@ -284,21 +350,11 @@ return view.extend({
 			});
 		}
 
-		function precheckPorts() {
-			var pe = checkPorts(state.ports);
-			if (pe) {
-				toast(pe, 'warn');
-				if (portsInput) portsInput.focus();
-				return false;
-			}
-			return true;
-		}
-
 		function handleSave() {
 			if (!syncEditors()) return Promise.resolve();
 			if (!precheckPorts()) return Promise.resolve();
 			return stageAccess().then(function () {
-				state.snapshot = { manual: state.manual, domains: state.domains, ports: state.ports };
+				state.snapshot = { mode: state.mode, manual: state.manual, domains: state.domains, ports: state.ports };
 				/* 不弹横幅：右上角「未保存的配置」就是反馈 */
 			}, function (e) {
 				if (e && e.silent) return;
@@ -309,7 +365,6 @@ return view.extend({
 		function handleApply() {
 			if (!syncEditors()) return Promise.resolve();
 			if (!precheckPorts()) return Promise.resolve();
-			/* 保存并应用：先落 uci 增量，再走 openwrt 原生 commit 流程 */
 			return stageAccess().then(function () {
 				return CPD.applyStaged();
 			}).catch(function (e) {
@@ -321,13 +376,14 @@ return view.extend({
 		function refresh() {
 			CPD.api('access', 'status').then(function (j) {
 				if (!j.ok) { toast(j.error || _('读取状态失败'), 'err'); return; }
+				state.mode = (j.mode === 'whitelist') ? 'whitelist' : 'blacklist';
 				state.manual = j.manual || '';
 				state.domains = j.auto || '';
 				state.ports = j.ports || '';
 				state.blMode = j.bl_mode || 'none';
 				state.manualEditing = false;
 				state.autoEditing = false;
-				state.snapshot = { manual: state.manual, domains: state.domains, ports: state.ports };
+				state.snapshot = { mode: state.mode, manual: state.manual, domains: state.domains, ports: state.ports };
 				renderAll();
 			}).catch(function (e) {
 				toast((e && e.error) || _('读取状态失败'), 'err');
@@ -335,13 +391,8 @@ return view.extend({
 		}
 
 		refresh();
-		/* ---------- LuCI 框架底部按钮：保存 / 保存&应用 / 复位 ---------- */
-		this.handleSave = function () {
-			return handleSave();
-		};
-		this.handleSaveApply = function () {
-			return handleApply();
-		};
+		this.handleSave = function () { return handleSave(); };
+		this.handleSaveApply = function () { return handleApply(); };
 		this.handleReset = function () {
 			return CPD.revertStaged().then(function () {
 				refresh();

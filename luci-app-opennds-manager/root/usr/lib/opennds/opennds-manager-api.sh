@@ -4580,6 +4580,7 @@ wg_reset() {
 	WG_PORTS=''
 	WG_PORTS_LINE=''
 	WG_TGT=''
+	WG_MODE='blacklist' # blacklist=block 规则 / whitelist=allow 规则 + block all 兜底
 }
 
 wg_json_list() { # $1=换行分隔值 → stdout JSON 数组
@@ -4701,11 +4702,12 @@ EOF2
 # ============================================================
 
 ac_emit() { # $1=proto(空=无协议位) $2=port(空=无端口位) $3=target
-	local rule
+	local rule act
+	[ "$WG_MODE" = 'whitelist' ] && act='allow' || act='block'
 	if [ -n "$1" ]; then
-		rule="block $1 port $2 to $3"
+		rule="$act $1 port $2 to $3"
 	else
-		rule="block to $3"
+		rule="$act to $3"
 	fi
 	case "$WG_SEEN" in
 		*"|$rule|"*) return 0 ;;
@@ -5001,21 +5003,22 @@ ac_parse_ports() { # $1=ports
 	return 0
 }
 
-# authenticated_users 的 block 条目（换行分隔）→ 简写文本（§5.6 反解析）
-# 非 block 条目不显示、不动（决策 #13）
-ac_reverse() { # $1=全部条目
-	local v rest p t out='' pend='' pendp='' pendt=''
+# authenticated_users 的规则条目（换行分隔）→ 简写文本（§5.6 反解析）
+# $2=动作词 block/allow（默认 block）；其它动作不认领
+# 白名单：认领 allow 条目，末尾 block all 兜底不显示（它不是用户填的规则）
+ac_reverse() { # $1=全部条目 [$2=动作词]
+	local act="${2:-block}" v rest p t out='' pend='' pendp='' pendt=''
 	while IFS= read -r v; do
 		[ -n "$v" ] || continue
 		v=$(rt_trim "$v")
 		[ -n "$v" ] || continue
 		case "$v" in
-			block*) ;;
-			*) continue ;; # allow / passthrough 等不认领
+			"$act "*) ;;
+			*) continue ;; # 其它动作 / block all 兜底不认领
 		esac
 		case "$v" in
-			'block tcp port '*)
-				rest="${v#block tcp port }"
+			"$act tcp port "*)
+				rest="${v#$act tcp port }"
 				case "$rest" in
 					*' to '*)
 						p="${rest%% to *}"
@@ -5038,8 +5041,8 @@ ac_reverse() { # $1=全部条目
 " ;;
 				esac
 				;;
-			'block udp port '*)
-				rest="${v#block udp port }"
+			"$act udp port "*)
+				rest="${v#$act udp port }"
 				case "$rest" in
 					*' to '*)
 						p="${rest%% to *}"
@@ -5062,8 +5065,8 @@ ac_reverse() { # $1=全部条目
 " ;;
 				esac
 				;;
-			'block port '*)
-				rest="${v#block port }"
+			"$act port "*)
+				rest="${v#$act port }"
 				case "$rest" in
 					*' to '*)
 						p="${rest%% to *}"
@@ -5087,22 +5090,22 @@ udp $p $t
 " ;;
 				esac
 				;;
-			'block to '*)
+			"$act to "*)
 				if [ -n "$pend" ]; then
 					out="${out}tcp $pendp $pendt
 "
 					pend=''
 				fi
-				out="${out}${v#block to }
+				out="${out}${v#$act to }
 "
 				;;
-			'block all to '*)
+			"$act all to "*)
 				if [ -n "$pend" ]; then
 					out="${out}tcp $pendp $pendt
 "
 					pend=''
 				fi
-				out="${out}${v#block all to }
+				out="${out}${v#$act all to }
 "
 				;;
 			*)
@@ -5128,32 +5131,48 @@ EOF2
 
 ac_status() {
 	nds_conf_ok || out_err '未找到 openNDS 配置'
-	local text='' auto='' ports='' list blocks
+	local text='' auto='' ports='' list rules mode='blacklist'
 	list=$(cache_pairs 'opennds.@opennds[0].authenticated_users')
-	blocks=''
-	[ -n "$list" ] && blocks=$(printf '%s\n' "$list" | awk '/^block/')
-	[ -n "$blocks" ] && text=$(ac_reverse "$blocks")
+	# 有 allow 条目 = 白名单（allow + 末尾 block all 兜底）；否则黑名单（block）
+	rules=''
+	[ -n "$list" ] && rules=$(printf '%s\n' "$list" | awk '/^allow /')
+	if [ -n "$rules" ]; then
+		mode='whitelist'
+		text=$(ac_reverse "$rules" allow)
+	else
+		[ -n "$list" ] && rules=$(printf '%s\n' "$list" | awk '/^block/')
+		[ -n "$rules" ] && text=$(ac_reverse "$rules" block)
+	fi
 	list=$(cache_pairs 'opennds.@opennds[0].blocklist_fqdn_list')
 	[ -n "$list" ] && auto="$list"
 	list=$(cache_pairs 'opennds.@opennds[0].blocklist_port_list')
 	[ -n "$list" ] && ports=$(printf '%s\n' "$list" | awk 'NR>1{printf ","} {printf "%s",$0}')
-	printf '{"ok":1,"enabled":%s,"manual":"%s","auto":"%s","ports":"%s","bl_mode":"%s"}\n' \
-		"$(nds_enabled)" \
+	printf '{"ok":1,"enabled":%s,"mode":"%s","manual":"%s","auto":"%s","ports":"%s","bl_mode":"%s"}\n' \
+		"$(nds_enabled)" "$mode" \
 		"$(json_escape_nl "$text")" \
 		"$(json_escape_nl "$auto")" \
 		"$(json_escape "$ports")" \
 		"$(wg_detect_mode)"
 }
 
-ac_common() { # $@: manual_b64 auto_b64 ports → 校验全部通过 rc=0；有错已输出应答 rc=1
-	local text atext ports_s
+ac_common() { # $@: manual_b64 auto_b64 ports [mode=blacklist|whitelist] → 校验全部通过 rc=0；有错已输出应答 rc=1
+	local text atext ports_s m
 	text=$(wg_get_b64 manual_b64 "$@") || return 1
 	atext=$(wg_get_b64 auto_b64 "$@") || return 1
 	ports_s=$(rt_get_arg ports "$@") || out_err '缺少 ports 参数'
+	m=$(rt_get_arg mode "$@") || m='blacklist'
+	case "$m" in
+		whitelist) ;;
+		*) m='blacklist' ;;
+	esac
 	wg_reset
+	WG_MODE="$m"
 	ac_parse_text "$text"
-	ac_parse_domains "$atext"
-	ac_parse_ports "$ports_s"
+	# 白名单没有「自动允许」区（官方无 allowlist 机制）：自动域名/端口一律忽略
+	if [ "$WG_MODE" = 'blacklist' ]; then
+		ac_parse_domains "$atext"
+		ac_parse_ports "$ports_s"
+	fi
 	if [ -n "$WG_ERRS" ]; then
 		printf '{"ok":0,"errors":[%s]}\n' "${WG_ERRS%,}"
 		return 1
@@ -5163,39 +5182,51 @@ ac_common() { # $@: manual_b64 auto_b64 ports → 校验全部通过 rc=0；有�
 		printf '{"ok":0,"error":"port_only"}\n'
 		return 1
 	fi
+	# 组装最终 authenticated_users 全量（WG_FINAL），validate/apply 共用：
+	#   黑名单 = 新 block 条目；白名单 = 新 allow 条目 + 末尾 block all 兜底。
+	# 两种模式的旧 block/allow 一律不保留（黑白名单不能同时存在），
+	# passthrough 等其它动作按原顺序保留。
+	local r ex
+	WG_FINAL="$WG_RULES"
+	if [ "$WG_MODE" = 'whitelist' ]; then
+		WG_FINAL="${WG_FINAL}block all
+"
+	fi
+	ex=$(cache_pairs 'opennds.@opennds[0].authenticated_users')
+	if [ -n "$ex" ]; then
+		while IFS= read -r r; do
+			[ -n "$r" ] || continue
+			case "$r" in
+				block\ * | allow\ *) continue ;;
+			esac
+			WG_FINAL="${WG_FINAL}$r
+"
+		done <<EOF2
+$ex
+EOF2
+	fi
 	return 0
 }
 
-ac_validate() { # $@: manual_b64 auto_b64 ports
+ac_validate() { # $@: manual_b64 auto_b64 ports [mode=blacklist|whitelist]
 	ac_common "$@" || return 0
 	local r pj='' psep='' p po=0
 	for p in $WG_PORTS; do
 		pj="$pj$psep\"$p\""
 		psep=','
 	done
-	# 最终 authenticated_users 全量（block 在前 + 原有非 block 条目），
+	# 最终 authenticated_users 全量（WG_FINAL，含白名单 block all 兜底），
 	# 与 ac_apply 的写入结果一致，供前端 uci 暂存使用
-	local fjson='' fsep='' existing
-	existing=$(cache_pairs 'opennds.@opennds[0].authenticated_users')
+	local fjson='' fsep=''
 	while IFS= read -r r; do
 		[ -n "$r" ] || continue
 		fjson="$fjson$fsep\"$(json_escape "$r")\""
 		fsep=','
 	done <<EOF2
-$WG_RULES
+$WG_FINAL
 EOF2
-	if [ -n "$existing" ]; then
-		while IFS= read -r r; do
-			[ -n "$r" ] || continue
-			case "$r" in
-				block*) continue ;;
-			esac
-			fjson="$fjson$fsep\"$(json_escape "$r")\""
-		done <<EOF2
-$existing
-EOF2
-	fi
-	printf '{"ok":1,"manual_rules":%s,"fqdns":%s,"ports":[%s],"port_only":%s,"final_list":[%s]}\n' \
+	printf '{"ok":1,"mode":"%s","manual_rules":%s,"fqdns":%s,"ports":[%s],"port_only":%s,"final_list":[%s]}\n' \
+		"$WG_MODE" \
 		"$(wg_json_list "$WG_RULES")" \
 		"$(wg_json_list "$WG_FQDNS")" \
 		"$pj" "$po" "$fjson"
@@ -5215,40 +5246,30 @@ ac_apply() { # $@: manual_b64 auto_b64 ports [confirm_enable=1]
 	mkdir -p "$RT_BAK_DIR" 2>/dev/null
 	cp "$OPENNDS_CONF" "$RT_BAK_DIR/opennds.bak" 2>/dev/null ||
 		out_err '无法备份 openNDS 配置'
-	local fail=0 r existing
-	# 重建前先把原有条目完整读出来（§5.7：非 block 条目原样保留、不许换位置）
-	existing=$(cache_pairs 'opennds.@opennds[0].authenticated_users')
+	local fail=0 r
+	# 一次性重建 authenticated_users（WG_FINAL：黑名单=block；白名单=allow+block all）
+	# 顺序 = list 顺序 = 链内顺序；黑白名单不能同时存在，旧 block/allow 已在 WG_FINAL 剔除。
 	uci -q delete 'opennds.@opennds[0].authenticated_users' 2>/dev/null
-	# 1) 新 block 条目在前（决策 #14：链内顺序 = list 顺序，先写的在上）
 	while IFS= read -r r; do
 		[ -n "$r" ] || continue
-		uci add_list 'opennds.@opennds[0].authenticated_users'="$r" || { fail=1; fail_at 'authenticated_users(block) 写入'; }
+		uci add_list 'opennds.@opennds[0].authenticated_users'="$r" || { fail=1; fail_at 'authenticated_users 写入'; }
 	done <<EOF2
-$WG_RULES
+$WG_FINAL
 EOF2
-	# 2) 非 block 条目（allow/passthrough）按原顺序跟在后面
-	if [ -n "$existing" ]; then
-		while IFS= read -r r; do
-			[ -n "$r" ] || continue
-			case "$r" in
-				block*) continue ;;
-			esac
-			uci add_list 'opennds.@opennds[0].authenticated_users'="$r" || { fail=1; fail_at 'authenticated_users(allow) 写入'; }
-		done <<EOF2
-$existing
-EOF2
-	fi
+	# 自动阻止只在黑名单模式写；白名单没有「自动允许」，清掉即可
 	uci -q delete 'opennds.@opennds[0].blocklist_fqdn_list' 2>/dev/null
 	uci -q delete 'opennds.@opennds[0].blocklist_port_list' 2>/dev/null
-	while IFS= read -r r; do
-		[ -n "$r" ] || continue
-		uci add_list 'opennds.@opennds[0].blocklist_fqdn_list'="$r" || { fail=1; fail_at 'blocklist_fqdn_list 写入'; }
-	done <<EOF2
+	if [ "$WG_MODE" = 'blacklist' ]; then
+		while IFS= read -r r; do
+			[ -n "$r" ] || continue
+			uci add_list 'opennds.@opennds[0].blocklist_fqdn_list'="$r" || { fail=1; fail_at 'blocklist_fqdn_list 写入'; }
+		done <<EOF2
 $WG_FQDNS
 EOF2
-	for r in $WG_PORTS; do
-		uci add_list 'opennds.@opennds[0].blocklist_port_list'="$r" || { fail=1; fail_at 'blocklist_port_list 写入'; }
-	done
+		for r in $WG_PORTS; do
+			uci add_list 'opennds.@opennds[0].blocklist_port_list'="$r" || { fail=1; fail_at 'blocklist_port_list 写入'; }
+		done
+	fi
 	if [ "$(nds_enabled)" = '0' ] && [ "$CONFIRM_ENABLE" = '1' ]; then
 		uci set 'opennds.@opennds[0].enabled'=1
 		EN_BY_APPLY=1
@@ -5513,7 +5534,10 @@ EOF2
 	# 客户端全局配置（新设置页基础 tab）：真实键名来自 11.2.0 conf.c
 	local clj='' clsep='' ck cv
 	for ck in sessiontimeout preauthidletimeout authidletimeout reauth_interval \
-		maxclients uploadrate downloadrate uploadquota downloadquota checkinterval; do
+		maxclients uploadrate downloadrate uploadquota downloadquota checkinterval \
+		ratecheckwindow debuglevel max_log_entries upload_bucket_ratio download_bucket_ratio \
+		max_upload_bucket_size max_download_bucket_size upload_unrestricted_bursting \
+		download_unrestricted_bursting; do
 		cv=$(uci_val "opennds.@opennds[0].$ck" '')
 		clj="$clj$clsep\"$ck\":\"$(json_escape "$cv")\""
 		clsep=','

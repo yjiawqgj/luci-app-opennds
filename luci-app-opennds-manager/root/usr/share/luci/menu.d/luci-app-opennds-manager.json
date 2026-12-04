@@ -36,7 +36,7 @@
     "depends": { "acl": [ "luci-app-opennds-manager" ] }
   },
   "admin/services/opennds-manager/access": {
-    "title": "访问限制",
+    "title": "访问黑/白名单",
     "order": 60,
     "action": { "type": "view", "path": "opennds_manager/access" },
     "depends": { "acl": [ "luci-app-opennds-manager" ] }

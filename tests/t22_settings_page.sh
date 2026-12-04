@@ -57,22 +57,32 @@ uci commit zone_detect 2>/dev/null
 st=$(call settings status)
 ck "commit 后 fupCommitted 才变 1" '"fupCommitted":1' "$st"
 
-echo "== D. 前端：新版设置页结构 =="
-has "$V/settings.js" "mode === 'basic'" '基础 tab 渲染分支'
-has "$V/settings.js" "mode === 'advanced'" '高级 tab 渲染分支'
-has "$V/settings.js" "基础设置" '一级 tab「基础设置」'
-has "$V/settings.js" "高级设置" '一级 tab「高级设置」'
-has "$V/settings.js" "客户端全局配置" '基础页客户端全局配置区块'
+echo "== D. 前端：新版设置页结构（五个一级 tab） =="
+has "$V/settings.js" "f.tab === 'basic'" '基础 tab 渲染分支'
+has "$V/settings.js" 'function buildAdvanced()' '高级 tab 渲染分支'
+has "$V/settings.js" "_('基础设置')" '一级 tab「基础设置」'
+has "$V/settings.js" "_('默认门户')" '一级 tab「默认门户」'
+has "$V/settings.js" "_('流量控制')" '一级 tab「流量控制」'
+has "$V/settings.js" "_('高级设置')" '一级 tab「高级设置」'
+has "$V/settings.js" "_('插件设置')" '一级 tab「插件设置」'
+has "$V/settings.js" "CPD.section(_('全局配置'), 'Client Settings')" '基础页客户端全局配置区块'
 has "$V/settings.js" "preauthidletimeout" '未认证超时用真实键'
 has "$V/settings.js" "authidletimeout" '空闲超时用真实键'
 has "$V/settings.js" "reauth_interval" '重新认证间隔用真实键'
 has "$V/settings.js" "flow_offloading_enable" '流量卸载用真实键'
 has "$V/settings.js" "checkinterval" '检查间隔用真实键'
+has "$V/settings.js" "ratecheckwindow" '速率检查窗口用真实键'
+has "$V/settings.js" "upload_bucket_ratio" '上传桶比率用真实键'
+has "$V/settings.js" "download_bucket_ratio" '下载桶比率用真实键'
+has "$V/settings.js" "max_upload_bucket_size" '最大上传桶用真实键'
+has "$V/settings.js" "max_download_bucket_size" '最大下载桶用真实键'
+has "$V/settings.js" "debuglevel" '调试级别用真实键'
+has "$V/settings.js" "max_log_entries" '最大日志数量用真实键'
 
 echo "== E. 前端：流量配额锁只看 fupCommitted =="
 has "$V/settings.js" "var unlocked = !!state.fupCommitted" '配额解锁读 fupCommitted'
 no "$V/settings.js" "var unlocked = !!state.fupEnabled" '配额解锁不能读暂存的 fupEnabled'
-has "$V/settings.js" '请先在高级设置里配置' '红字说明存在'
+has "$V/settings.js" '请先在上方开启“公平使用策略”' '红字说明存在'
 has "$V/settings.js" "quotaHint.style.display = unlocked ? 'none' : ''" '解锁后红字消失'
 has "$V/settings.js" "inp.setAttribute('disabled', '')" '锁定时禁用配额输入'
 has "$V/settings.js" "inp.removeAttribute('disabled')" '解锁时恢复配额输入'
