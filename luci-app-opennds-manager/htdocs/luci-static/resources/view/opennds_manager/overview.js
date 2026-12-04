@@ -183,10 +183,10 @@ var TITLES = {
 
 var LIMIT_ROWS = [
 	{ k: 'maxSession', arg: 'sessiontimeout', label: _('连接时长限制'), unit: _('分钟'), ph: '1440' },
-	{ k: 'uploadRate', arg: 'uploadrate', label: _('上传速度限制'), unit: 'kb/s', ph: '0' },
-	{ k: 'downloadRate', arg: 'downloadrate', label: _('下载速度限制'), unit: 'kb/s', ph: '0' },
-	{ k: 'uploadQuota', arg: 'uploadquota', label: _('上传流量限制'), unit: 'kB', ph: '0' },
-	{ k: 'downloadQuota', arg: 'downloadquota', label: _('下载流量限制'), unit: 'kB', ph: '0' }
+	{ k: 'uploadRate', arg: 'uploadrate', label: _('上传平均阈值'), unit: 'kb/s', ph: '0' },
+	{ k: 'downloadRate', arg: 'downloadrate', label: _('下载平均阈值'), unit: 'kb/s', ph: '0' },
+	{ k: 'uploadQuota', arg: 'uploadquota', label: _('上传流量配额'), unit: 'kB', ph: '0' },
+	{ k: 'downloadQuota', arg: 'downloadquota', label: _('下载流量配额'), unit: 'kB', ph: '0' }
 ];
 
 return view.extend({
@@ -1323,7 +1323,7 @@ return view.extend({
 				var preAct = pre ? 'unpreauth' : 'preauth';
 				var preLabel = pre ? _('解除自动认证') : _('自动认证');
 				var trustAct = trusted ? 'untrust' : 'trust';
-				var trustLabel = trusted ? _('移除可信任') : _('可信任客户端');
+				var trustLabel = trusted ? _('解除可信任') : _('可信任客户端');
 				var tg = tagOf(c);
 				/* 详情弹窗里的「属性」标签调大：用 big 类，列表里的标签保持原样 */
 				var tags = '<span class="ovd-tag ' + tg[0] + '">' + tg[1] + '</span>';
@@ -1401,8 +1401,8 @@ return view.extend({
 				ok: _('可信任'), danger: false
 			},
 			untrust: {
-				msg: function () { return _('确认移除可信任？'); },
-				ok: _('移除可信任'), danger: false
+				msg: function () { return _('确认解除可信任？'); },
+				ok: _('解除可信任'), danger: false
 			},
 			deauth: {
 				msg: function () { return _('确认解除认证？'); },
@@ -1546,7 +1546,7 @@ return view.extend({
 					});
 				});
 				case 'untrust':
-					/* 移除可信任必须同时解除认证：可信任客户端有自动登录的会话，
+					/* 解除可信任必须同时解除认证：可信任客户端有自动登录的会话，
 					 * 只摘名单不踢人，NDS 里还留着认证信息，移出后照样能上网
 					 * （2026-11-20 用户口径）。 */
 					return CPD.stageListEdit('opennds', '@opennds[0]', 'trustedmac', function (arr) {
@@ -1690,13 +1690,13 @@ return view.extend({
 				E('p', { 'class': 'ovd-note' }, _('设置该客户端允许保持登录状态的最长时间。'))
 			]));
 			bd.appendChild(E('div', { 'class': 'ovd-dsec' }, [
-				E('h4', {}, _('网络速度')),
+				E('h4', {}, _('限速触发平均阈值（只支持IPV4流量）')),
 				limitRowAuth(LIMIT_ROWS[1]),
 				limitRowAuth(LIMIT_ROWS[2]),
 				E('p', { 'class': 'ovd-note' }, _('上传与下载速度分别独立设置，可只限制其中一个方向。'))
 			]));
 			/* 和编辑弹窗一样：公平使用策略没开时配额不可编辑 + 红字说明 */
-			var qsec = E('div', { 'class': 'ovd-dsec' }, [E('h4', {}, _('流量限制'))]);
+			var qsec = E('div', { 'class': 'ovd-dsec' }, [E('h4', {}, _('流量配额'))]);
 			if (!state.fupEnabled) {
 				qsec.appendChild(E('p', { 'class': 'ovd-warn' },
 					_('请先到设置页开启并配置“公平使用策略”。')));
@@ -1869,7 +1869,7 @@ return view.extend({
 				E('p', { 'class': 'ovd-note' }, _('设置该客户端允许保持登录状态的最长时间。'))
 			]);
 			var speedSec = E('div', { 'class': 'ovd-dsec' }, [
-				E('h4', {}, _('网络速度')),
+				E('h4', {}, _('限速触发平均阈值（只支持IPV4流量）')),
 				limitRowEd(LIMIT_ROWS[1]),
 				limitRowEd(LIMIT_ROWS[2]),
 				E('p', { 'class': 'ovd-note' }, _('上传与下载速度分别独立设置，可只限制其中一个方向。'))
@@ -1878,7 +1878,7 @@ return view.extend({
 			 * 开启后红字消失、输入框可编辑。不用灰蒙层盖住 —— 蒙层会把数值一起
 			 * 挡住，用户看不出当前设置是多少。 */
 			var quotaSec = E('div', { 'class': 'ovd-dsec' }, [
-				E('h4', {}, _('流量限制'))
+				E('h4', {}, _('流量配额'))
 			]);
 			if (!state.fupEnabled) {
 				quotaSec.appendChild(E('p', { 'class': 'ovd-warn' },
@@ -2109,9 +2109,9 @@ return view.extend({
 			timeRows.push(dtlRow(_('中断超时（分钟）'), timeout));
 			timeRows.push(dtlRow(_('最大会话时间（分钟）'), sessionText(lim.maxSession, tr)));
 			dtlBody.appendChild(dtlSec(_('时间与超时'), timeRows));
-			dtlBody.appendChild(dtlSec(_('速度限制'), [
-				dtlRow(_('上传速度限制（Kb/s）'), limText(lim.uploadRate, tr)),
-				dtlRow(_('下载速度限制（Kb/s）'), limText(lim.downloadRate, tr))
+			dtlBody.appendChild(dtlSec(_('限速触发平均阈值（只支持IPV4流量）'), [
+				dtlRow(_('上传平均阈值（Kb/s）'), limText(lim.uploadRate, tr)),
+				dtlRow(_('下载平均阈值（Kb/s）'), limText(lim.downloadRate, tr))
 			]));
 			dtlBody.appendChild(dtlSec(_('流量配额（只支持IPV4流量）'), [
 				dtlRow(_('上传总量'), tr ? _('不受限制') : fmtTraffic(row.trafficUp)),
