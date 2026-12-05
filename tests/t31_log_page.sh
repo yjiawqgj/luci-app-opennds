@@ -17,6 +17,29 @@ ck "带回当前路径" "$LOGDIR" "$out"
 ck "retainConfigured 默认 0" '"retainConfigured":0' "$out"
 ck "lines 数组存在" '"lines":[' "$out"
 
+echo "== A2. 系统日志：只读 openNDS 的 syslog 行 =="
+mkdir -p "$S/binlog" "$MOCK_UCI_ROOT/opennds/opennds"
+printf 'opennds' >"$MOCK_UCI_ROOT/opennds/opennds/.type"
+printf '1' >"$MOCK_UCI_ROOT/opennds/opennds/debuglevel"
+cat >"$S/binlog/logread" <<'LR'
+#!/bin/sh
+printf '%s\n' \
+	'Dec  4 20:00:00 OpenWrt opennds[1234]: client_auth ok' \
+	'Dec  4 20:00:01 OpenWrt dnsmasq: unrelated'
+LR
+chmod +x "$S/binlog/logread"
+OLD_PATH="$PATH"
+PATH="$S/binlog:$PATH"
+out=$(call log sys)
+PATH="$OLD_PATH"
+ck "系统日志 API ok" '"ok":1' "$out"
+ck "带回官方调试级别" '"debuglevel":"1"' "$out"
+ck "带回 openNDS 行" 'client_auth ok' "$out"
+case "$out" in
+	*unrelated*) echo "  FAIL 系统日志混入其它服务"; fail=1 ;;
+	*) echo "  OK   系统日志过滤掉其它服务" ;;
+esac
+
 echo "== B. 自动认证保留未配置默认 1 =="
 out=$(call settings status)
 ck "设置页 status ok" '"ok":1' "$out"
@@ -69,9 +92,11 @@ ck "custombinauth 脚本存在" 'x' "$( [ -f "$SRCDIR/cpd_event_logger.sh" ] && 
 for ev in client_auth ndsctl_auth preemptive_auth idle_deauth timeout_deauth shutdown_deauth; do
 	grep -q "$ev" "$SRCDIR/cpd_event_logger.sh" && echo "  OK   事件脚本处理 $ev" || { echo "  FAIL 事件脚本缺 $ev"; fail=1; }
 done
-for tag in cpd_auto_restore auth_restore preemptivemac; do
-	grep -q "$tag" "$SRCDIR/cpd_event_logger.sh" && echo "  OK   五种区分标记 $tag" || { echo "  FAIL 缺标记 $tag"; fail=1; }
+for tag in cpd_auto_restore cpd_exec_auth auth_restore preemptivemac; do
+	grep -q "$tag" "$SRCDIR/cpd_event_logger.sh" && echo "  OK   区分标记 $tag" || { echo "  FAIL 缺标记 $tag"; fail=1; }
 done
+sed -n '/^ov_client_auth()/,/^}/p' "$API" | grep -q 'cpd_exec_auth' &&
+	echo '  OK   插件执行认证带 cpd_exec_auth 标记' || { echo '  FAIL 插件执行认证未带标记'; fail=1; }
 # 回调是 source 进 binauth_log.sh 的，末尾只能 return，不能 exit；
 # 否则父脚本还没写 authlog / 输出配额就被终止，auth_restore 会被破坏。
 marker="$S/cba_after_source"
@@ -85,6 +110,20 @@ marker="$S/cba_after_source"
 [ -f "$marker" ] && echo "  OK   source 回调后父脚本继续执行" || { echo "  FAIL 回调 exit 截断了父脚本"; fail=1; }
 # 后端 set_path 已不落 UCI，回调仍按原路径 LOGDIR 写；迁移目标 NEWDIR 里是复制过去的旧内容
 grep -q '通过认证' "$LOGDIR/cpd-events.log" 2>/dev/null && echo "  OK   source 回调确实写入了事件" || { echo "  FAIL source 回调未写事件"; fail=1; }
+# 门户点“继续”：ndsctl_auth 且 custom 空 → 通过认证
+: >"$LOGDIR/cpd-events.log"
+(
+	set -- ndsctl_auth 'aa:bb:cc:dd:ee:02' 0 0 100 200 token
+	. "$SRCDIR/cpd_event_logger.sh" >/dev/null 2>&1
+)
+grep -q '通过认证' "$LOGDIR/cpd-events.log" 2>/dev/null && echo "  OK   门户 ndsctl_auth 记通过认证" || { echo "  FAIL 门户认证记为执行认证"; fail=1; }
+# 插件“执行认证”：ndsctl_auth 且 custom=cpd_exec_auth → 执行认证
+: >"$LOGDIR/cpd-events.log"
+(
+	set -- ndsctl_auth 'aa:bb:cc:dd:ee:03' 0 0 100 200 token cpd_exec_auth
+	. "$SRCDIR/cpd_event_logger.sh" >/dev/null 2>&1
+)
+grep -q '执行认证' "$LOGDIR/cpd-events.log" 2>/dev/null && echo "  OK   插件认证记执行认证" || { echo "  FAIL 插件认证未记执行认证"; fail=1; }
 
 echo "== H. 静态：自动恢复带 custom 标记 =="
 grep -q 'cpd_auto_restore' "$SRCDIR/theme_zone_detect.sh" && echo "  OK   自动恢复调用带 cpd_auto_restore" || { echo "  FAIL 自动恢复未带标记"; fail=1; }
@@ -133,11 +172,14 @@ grep -q "join(' | ')" "$VIEW" && echo "  OK   日志七字段统一分隔" || { 
 sed -n '/^log_set_path()/,/^}/p' "$API" | grep -q 'uci_w commit' && { echo "  FAIL log_set_path 仍直接落盘"; fail=1; } || echo "  OK   log_set_path 不直接落盘"
 [ -s "$MOCK_UCI_DELTA/zone_detect/main/log_path" ] && { echo "  FAIL 后端写了 UCI 增量（应留给前端暂存）"; fail=1; } || echo "  OK   后端未写 UCI，留给前端暂存"
 
-echo "== M. 日志/调试切换按钮 =="
+echo "== M. 日志/插件日志/系统日志三视图按钮 =="
 grep -q "_('日志')" "$VIEW" && echo "  OK   日志按钮存在" || { echo "  FAIL 日志按钮缺失"; fail=1; }
-grep -q "_('调试')" "$VIEW" && echo "  OK   调试按钮存在" || { echo "  FAIL 调试按钮缺失"; fail=1; }
-grep -q "src === '调试'" "$VIEW" && echo "  OK   调试按来源过滤" || { echo "  FAIL 调试未按来源过滤"; fail=1; }
-grep -q "state.view === 'debug'" "$VIEW" && echo "  OK   视图状态切换" || { echo "  FAIL 视图状态未切换"; fail=1; }
+grep -q "_('插件日志')" "$VIEW" && echo "  OK   插件日志按钮存在" || { echo "  FAIL 插件日志按钮缺失"; fail=1; }
+grep -q "_('系统日志')" "$VIEW" && echo "  OK   系统日志按钮存在" || { echo "  FAIL 系统日志按钮缺失"; fail=1; }
+grep -q "src === '调试'" "$VIEW" && echo "  OK   插件日志按来源过滤" || { echo "  FAIL 插件日志未按来源过滤"; fail=1; }
+grep -q "state.view === 'sys'" "$VIEW" && echo "  OK   系统日志视图切换" || { echo "  FAIL 系统日志视图未切换"; fail=1; }
+grep -q "CPD.api('log', 'sys')" "$VIEW" && echo "  OK   系统日志走独立 API" || { echo "  FAIL 系统日志未走独立 API"; fail=1; }
+grep -q "(v === 'sys') ? 'none' : ''" "$VIEW" && echo "  OK   系统日志隐藏清理" || { echo "  FAIL 系统日志仍显示清理"; fail=1; }
 
 # 恢复默认路径以免影响后续用例（同一沙箱进程内）
 done_report

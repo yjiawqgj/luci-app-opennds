@@ -1,9 +1,10 @@
 /*
  * 日志 · openNDS CPD（LuCI view）
- * 结构化事件日志：由 custombinauth 回调脚本与前端操作写入
- * <log_path>/cpd-events.log，每行：
- *   时间|来源|事件|MAC|IP|网络连接点|备注
- * 本页只读 / 改保存位置（含迁移）/ 清空。
+ * 三个视图：
+ *   日志     = 插件事件日志 cpd-events.log 里来源≠调试的行
+ *   插件日志 = cpd-events.log 里来源=调试的行（插件自己写的编排调试）
+ *   系统日志 = openNDS 官方 debuglevel 写 syslog 的行，由 logread 读取
+ * 结构化事件行：时间|来源|事件|MAC|IP|网络连接点|备注
  *
  * 页面结构照《日志页演示.html》：日志保存区（红字说明 + 路径 + 保存 +
  * 提示）、日志展示框、刷新/清理按钮、朴素二次确认弹窗。
@@ -46,14 +47,16 @@ return view.extend({
 ';
 		var MAX_LINES = 1000;
 		var state = {
-			lines: [],       /* 原始结构化行字符串 */
+			lines: [],       /* 插件事件行（结构化 7 段） */
+			sysLines: [],    /* 系统日志原始行（logread） */
+			sysLevel: '',    /* 官方 debuglevel */
 			path: '',        /* 当前保存位置，空=默认 /tmp */
 			retainConfigured: false,
 			debugLog: false, /* 高级设置「调试日志」是否已开启并应用 */
-			view: 'log'      /* log=日志 / debug=调试 */
+			view: 'log'      /* log=日志 / debug=插件日志 / sys=系统日志 */
 		};
 		var body = E('div', { 'class': 'cpd-page' }, [E('style', {}, CSS)]);
-		var logBox, pathInput, saveWarn, retainWarn, btnLog, btnDebug;
+		var logBox, pathInput, saveWarn, retainWarn, btnLog, btnDebug, btnSys, btnClear;
 
 		/* 事件 ←→ 行：结构化 7 段 */
 		function parseLine(s) {
@@ -95,27 +98,41 @@ return view.extend({
 				E('span', { 'class': 'tx' }, textOf(o))
 			]);
 		}
+		function rawLineEl(s) {
+			/* 系统日志是 syslog 原文，不按 '|' 拆字段 */
+			return E('div', { 'class': 'ln' }, [E('span', { 'class': 'tx' }, String(s))]);
+		}
 		function visibleLines() {
-			/* 「日志」显示非调试行；「调试」只显示来源=调试的行 */
+			if (state.view === 'sys') return state.sysLines;
+			/* 「日志」显示非插件调试行；「插件日志」只显示来源=调试的行 */
 			return state.lines.filter(function (s) {
 				var isDebug = (parseLine(s).src === '调试');
 				return state.view === 'debug' ? isDebug : !isDebug;
 			});
 		}
+		function emptyText() {
+			if (state.view === 'sys') {
+				return state.sysLevel === '0'
+					? _('当前调试级别为 0，系统日志可能没有 openNDS 调试内容。')
+					: _('暂无系统日志。');
+			}
+			if (state.view === 'debug') {
+				return state.debugLog ? _('暂无插件日志。') :
+					_('没有启用插件日志，请在高级设置中启用。');
+			}
+			return _('暂无日志');
+		}
 		function renderAll() {
 			logBox.innerHTML = '';
 			var lines = visibleLines();
 			if (!lines.length) {
-				var emptyText = _('暂无日志');
-				if (state.view === 'debug') {
-					emptyText = state.debugLog ? _('暂无调试日志。') :
-						_('没有启用调试日志，请在高级设置中启用。');
-				}
-				logBox.appendChild(E('div', { 'class': 'logempty' }, emptyText));
+				logBox.appendChild(E('div', { 'class': 'logempty' }, emptyText()));
 				return;
 			}
 			var frag = document.createDocumentFragment();
-			lines.slice(-MAX_LINES).forEach(function (s) { frag.appendChild(lineEl(s)); });
+			lines.slice(-MAX_LINES).forEach(function (s) {
+				frag.appendChild(state.view === 'sys' ? rawLineEl(s) : lineEl(s));
+			});
 			logBox.appendChild(frag);
 			logBox.scrollTop = logBox.scrollHeight;
 		}
@@ -124,6 +141,10 @@ return view.extend({
 			state.view = v;
 			btnLog.classList.toggle('on', v === 'log');
 			btnDebug.classList.toggle('on', v === 'debug');
+			btnSys.classList.toggle('on', v === 'sys');
+			/* 系统日志来自 logread，插件无权清理 */
+			btnClear.style.display = (v === 'sys') ? 'none' : '';
+			if (v === 'sys') return refresh(true);
 			renderAll();
 		}
 
@@ -149,10 +170,11 @@ return view.extend({
 			});
 		}
 		function doClear() {
-			/* 清理只对当前视图生效：日志视图只清普通日志、调试视图只清调试日志。
+			if (state.view === 'sys') return;
+			/* 清理只对当前视图生效：日志视图只清普通日志、插件日志视图只清调试行。
 			 * 确认框沿用原生朴素样式，正文一句话。 */
 			var isDebug = (state.view === 'debug');
-			CPD.confirm(null, isDebug ? _('确认清理调试日志？') : _('确认清理日志？'),
+			CPD.confirm(null, isDebug ? _('确认清理插件日志？') : _('确认清理日志？'),
 				_('确定'), true, function () {
 					CPD.api('log', 'clear', [state.view]).then(function (j) {
 						if (!j.ok) { CPD.toast(j.error || _('清理失败'), 'err'); return; }
@@ -173,7 +195,13 @@ return view.extend({
 				state.debugLog = (j.debugLog === 1 || j.debugLog === true);
 				if (!preservePath && pathInput.value !== state.path) pathInput.value = state.path;
 				syncWarn();
-				renderAll();
+				if (state.view !== 'sys') { renderAll(); return; }
+				return CPD.api('log', 'sys').then(function (sj) {
+					if (!sj.ok) throw { error: sj.error || _('读取系统日志失败') };
+					state.sysLines = sj.lines || [];
+					state.sysLevel = String(sj.debuglevel || '');
+					renderAll();
+				});
 			}).catch(function (e) {
 				CPD.toast((e && e.error) || _('读取日志失败'), 'err');
 			});
@@ -203,12 +231,14 @@ return view.extend({
 		logBox = E('div', { 'class': 'logbox', 'role': 'log', 'tabindex': '0' });
 		sec2.appendChild(logBox);
 		btnLog = E('button', { 'class': 'cbi-button on', 'click': function () { switchView('log'); } }, _('日志'));
-		btnDebug = E('button', { 'class': 'cbi-button', 'click': function () { switchView('debug'); } }, _('调试'));
+		btnDebug = E('button', { 'class': 'cbi-button', 'click': function () { switchView('debug'); } }, _('插件日志'));
+		btnSys = E('button', { 'class': 'cbi-button', 'click': function () { switchView('sys'); } }, _('系统日志'));
+		btnClear = E('button', { 'class': 'cbi-button cbi-button-negative', 'click': doClear }, _('清理'));
 		sec2.appendChild(E('div', { 'class': 'logactions' }, [
-			E('div', { 'class': 'logtabs' }, [btnLog, btnDebug]),
+			E('div', { 'class': 'logtabs' }, [btnLog, btnDebug, btnSys]),
 			E('div', { 'class': 'logright' }, [
 				E('button', { 'class': 'cbi-button', 'click': refresh }, _('刷新')),
-				E('button', { 'class': 'cbi-button cbi-button-negative', 'click': doClear }, _('清理'))
+				btnClear
 			])
 		]));
 		body.appendChild(sec2);

@@ -13,6 +13,12 @@
 #   $8 = custom data（base64 编码，仅认证类其它方法；auth_client 在 $7）
 #   $custom / $customdata / $clientip / $client_zone / $action 由 binauth_log.sh 设好
 #
+# 认证事件分类（v11.2.0 实测口径）：
+#   门户点“继续”走 libopennds.sh 的 do_ndsctl auth → method=ndsctl_auth，
+#   custom 为空 → 「通过认证」；插件概览页“执行认证”按钮/排队认证显式带
+#   custom=cpd_exec_auth → 「执行认证」；cpd_auto_restore → 「接续认证」。
+#   client_auth 是旧版/内部分支，保留为「通过认证」。
+#
 # 只记录 openNDS 运行期间的认证/解除认证类事件。不碰 exitlevel / 会话参数，
 # 不影响放行与 auth_restore。结构化事件行：
 #   时间|来源|事件|MAC|IP|网络连接点|备注
@@ -35,7 +41,7 @@ _max_lines=1000
 _decode_custom() {
 	[ -n "$1" ] || return 0
 	case "$1" in
-		cpd_auto_restore | auth_restore | preemptivemac-* | empty) printf '%s' "$1"; return ;;
+		cpd_auto_restore | cpd_exec_auth | auth_restore | preemptivemac-* | empty) printf '%s' "$1"; return ;;
 	esac
 	ndsctl b64decode "$1" 2>/dev/null | tr -d '\n\r'
 }
@@ -89,13 +95,72 @@ _zone() {
 	esac
 }
 
+# iw 把中文 SSID 转成 \xNN，printf %b 各 shell 支持不一致，先换 POSIX 八进制。
+_ssid_unescape() {
+	case "$1" in
+		*\\x*) ;;
+		*) printf '%s' "$1"; return ;;
+	esac
+	printf '%b' "$(printf '%s' "$1" | awk '{
+		line = $0; out = ""
+		while (match(line, /\\x[0-9a-fA-F][0-9a-fA-F]/)) {
+			h = tolower(substr(line, RSTART + 2, 2)); v = 0
+			for (i = 1; i <= 2; i++)
+				v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1
+			out = out substr(line, 1, RSTART - 1) \
+				sprintf("\\0%d%d%d", int(v / 64), int(v % 64 / 8), v % 8)
+			line = substr(line, RSTART + RLENGTH)
+		}
+		print out line
+	}')"
+}
+
+_ssid_from_if() {
+	local s
+	s=$(iw dev "$1" info 2>/dev/null | awk '/^[[:space:]]*ssid[[:space:]]/{sub(/^[[:space:]]*ssid[[:space:]]+/, ""); print; exit}')
+	_ssid_unescape "$s"
+}
+
+# 连接点显示口径：无线客户端显示 SSID，不显示 br-lan。
+# 官方 get_client_interface.sh 在拿不到无线接口时退回 ip neigh 的设备名
+# （br-lan），所以这里按 MAC 反查 hostapd/iw 关联表，与概览页一致。
+_connpoint() {
+	local mac="$1" z ifn ssid hit
+	z="$(_zone "$2")"
+	[ -z "$z" ] && z='—'
+	if [ -z "$mac" ] || ! command -v iw >/dev/null 2>&1; then
+		printf '%s' "$z"
+		return
+	fi
+
+	# ① client_zone 本身已经是无线接口（iw dev <if> info 成功）
+	if iw dev "$z" info >/dev/null 2>&1; then
+		ssid=$(_ssid_from_if "$z")
+		[ -n "$ssid" ] && { printf '%s' "$ssid"; return; }
+	fi
+
+	# ② br-lan 等：按 MAC 在所有无线接口上反查关联表
+	for ifn in $(iw dev 2>/dev/null | awk -F 'Interface ' 'NF>1{print $2}'); do
+		hit=$(iw dev "$ifn" station dump 2>/dev/null | awk -v m="$mac" '
+			BEGIN { lm = tolower(m) }
+			/^[[:space:]]*Station[[:space:]]/ { if (tolower($2) == lm) { print 1; exit } }
+		')
+		[ "$hit" = '1' ] || continue
+		ssid=$(_ssid_from_if "$ifn")
+		[ -n "$ssid" ] && { printf '%s' "$ssid"; return; }
+	done
+
+	# ③ 反查不到（有线 / 客户端已离线）→ 保留原接口名
+	printf '%s' "$z"
+}
+
 # ============================================================
 # 事件分发（$1 是原始 method；source 后位置参数继承 binauth_log.sh）
 # ============================================================
 _m="${1:-}"
 _mac="${2:-}"
 _ip="${clientip:-}"
-_zn="$(_zone "$client_zone")"
+_zn="$(_connpoint "$_mac" "$client_zone")"
 
 case "$_m" in
 	auth_client)
@@ -108,11 +173,13 @@ case "$_m" in
 		;;
 
 	ndsctl_auth)
-		# ndsctl auth：靠 custom 区分「执行认证」与「我们的自动恢复」
+		# v11.2.0：门户点“继续”也是 ndsctl_auth（custom 空）→ 通过认证；
+		# 只有插件主动执行认证才带 cpd_exec_auth → 执行认证。
 		_c="$(_decode_custom "${custom:-${customdata:-$8}}")"
 		case "$_c" in
+			cpd_exec_auth)    _emit '后端' '执行认证' "$_mac" "$_ip" "$_zn" "到期:$(_fmt_end "$6")" ;;
 			cpd_auto_restore) _emit '后端' '接续认证' "$_mac" "$_ip" "$_zn" "剩余:$(_fmt_left "$6")" ;;
-			*)                _emit '后端' '执行认证' "$_mac" "$_ip" "$_zn" "到期:$(_fmt_end "$6")" ;;
+			*)                _emit '后端' '通过认证' "$_mac" "$_ip" "$_zn" "到期:$(_fmt_end "$6")" ;;
 		esac
 		;;
 

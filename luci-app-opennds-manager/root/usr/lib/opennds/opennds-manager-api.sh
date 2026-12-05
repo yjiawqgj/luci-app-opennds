@@ -2260,7 +2260,8 @@ ov_client_edit() { # $1=stage|apply $2=mac $3…=k=v（5 项）
 
 # 手动认证：直接对在线客户端执行 ndsctl auth，不写 UCI、不重启 NDS。
 # $1=mac $2…=k=v（5 项；空值按 0 = 跟随全局处理）
-# custom 留空 → cpd_event_logger.sh 的 ndsctl_auth 分支记为「执行认证」。
+# custom 带 cpd_exec_auth → cpd_event_logger.sh 记为「执行认证」；
+# 门户点“继续”的 ndsctl_auth 不带这个标记，记为「通过认证」。
 ov_client_auth() {
 	local mac="$1"
 	shift
@@ -2287,8 +2288,8 @@ ov_client_auth() {
 	st="${st:-0}"; ur="${ur:-0}"; dr="${dr:-0}"; uq="${uq:-0}"; dq="${dq:-0}"
 
 	# 时长/速率/配额传 0 = 跟随全局（openNDS src/auth.c 的实际行为）
-	if ! ndsctl auth "$lm" "$st" "$ur" "$dr" "$uq" "$dq" '' >/dev/null 2>&1; then
-		ndsctl auth "$(mac_upper "$lm")" "$st" "$ur" "$dr" "$uq" "$dq" '' >/dev/null 2>&1 ||
+	if ! ndsctl auth "$lm" "$st" "$ur" "$dr" "$uq" "$dq" 'cpd_exec_auth' >/dev/null 2>&1; then
+		ndsctl auth "$(mac_upper "$lm")" "$st" "$ur" "$dr" "$uq" "$dq" 'cpd_exec_auth' >/dev/null 2>&1 ||
 			out_err '认证失败，请确认客户端在线且尚未认证'
 	fi
 	printf '{"ok":1}\n'
@@ -5906,6 +5907,25 @@ log_status() {
 		"$(json_escape "$file")" "$retain_cfg" "$debug_log" "$lines"
 }
 
+# 系统日志：openNDS 官方 debuglevel 写 syslog（tag=opennds[pid]），
+# 这里只取 logread 里 openNDS 的行，按时间倒序的最新 1000 行给日志页展示。
+# 与插件自己写的 cpd-events.log 完全分开，互不影响。
+log_sys() {
+	local level lines='' sep='' ln
+	level=$(uci_val 'opennds.@opennds[0].debuglevel' '1')
+	if command -v logread >/dev/null 2>&1; then
+		while IFS= read -r ln; do
+			[ -n "$ln" ] || continue
+			lines="$lines$sep\"$(json_escape "$ln")\""
+			sep=','
+		done <<EOF2
+$(logread 2>/dev/null | grep -i 'opennds' | tail -n 1000)
+EOF2
+	fi
+	printf '{"ok":1,"debuglevel":"%s","lines":[%s]}\n' \
+		"$(json_escape "$level")" "$lines"
+}
+
 log_set_path() { # $1=新路径（空=/tmp）
 	# UCI 一律由前端 stageUci 暂存到 OpenWrt 右上角「未保存的配置」，
 	# 这里只做路径校验和日志迁移，绝不 uci set / commit。
@@ -5953,7 +5973,7 @@ log_clear() {
 	if [ "$view" = 'debug' ]; then
 		grep -vF '|调试|' "$file" > "$tmp" 2>/dev/null || true
 		cat "$tmp" > "$file" 2>/dev/null || out_err '清理调试日志失败'
-		cpd_log_event '调试' '清理调试日志' '—' '—' '—' '手动清理调试日志'
+		cpd_log_event '调试' '清理插件日志' '—' '—' '—' '手动清理插件日志'
 	else
 		grep -F '|调试|' "$file" > "$tmp" 2>/dev/null || true
 		cat "$tmp" > "$file" 2>/dev/null || out_err '清空日志失败'
@@ -6613,9 +6633,9 @@ auth_pending_apply() {
 		while [ "$n" -lt "$retry" ]; do
 			[ "$n" -gt 0 ] && sleep "$gap"
 			if nds_running; then
-				if ndsctl auth "$lm" "$st" "$ur" "$dr" "$uq" "$dq" '' >/dev/null 2>&1; then
-					done=1
-				elif ndsctl auth "$(mac_upper "$lm")" "$st" "$ur" "$dr" "$uq" "$dq" '' >/dev/null 2>&1; then
+			if ndsctl auth "$lm" "$st" "$ur" "$dr" "$uq" "$dq" 'cpd_exec_auth' >/dev/null 2>&1; then
+				done=1
+			elif ndsctl auth "$(mac_upper "$lm")" "$st" "$ur" "$dr" "$uq" "$dq" 'cpd_exec_auth' >/dev/null 2>&1; then
 					done=1
 				fi
 			fi
@@ -7101,6 +7121,7 @@ case "$PAGE" in
 		shift 2
 		case "$SUB" in
 			status) log_status ;;
+			sys) log_sys ;;
 			set_path) log_set_path "$1" ;;
 			clear) log_clear "$1" ;;
 			*) out_err "log：未知子命令 $SUB" ;;

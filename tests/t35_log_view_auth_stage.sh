@@ -39,7 +39,7 @@ esac
 out=$(call log clear debug)
 ck "清理调试日志 ok" '"ok":1' "$out"
 out=$(call log status)
-ck "调试视图：留清理调试日志记录" '清理调试日志' "$out"
+ck "插件日志视图：留清理插件日志记录" '清理插件日志' "$out"
 case "$out" in
 	*'开关请求'*) echo "  FAIL 调试视图清理没删调试行"; fail=1 ;;
 	*) echo "  OK   调试视图清理删掉调试行" ;;
@@ -83,7 +83,7 @@ for kw in '确定加入认证' '再次认证将会使用新设置' '移出自动
 done
 # 日志页空状态两种文案
 LOGJS="$REPO/luci-app-opennds-manager/htdocs/luci-static/resources/view/opennds_manager/log.js"
-for kw in '没有启用调试日志，请在高级设置中启用。' '暂无调试日志。'; do
+for kw in '没有启用插件日志，请在高级设置中启用。' '暂无插件日志。' '暂无系统日志。'; do
 	grep -q "$kw" "$LOGJS" && echo "  OK   日志页空状态含 $kw" || { echo "  FAIL 日志页空状态缺 $kw"; fail=1; }
 done
 grep -q "CPD.api('log', 'clear', \[state.view\])" "$LOGJS" &&
@@ -105,7 +105,7 @@ chmod +x "$S/mockbin/ndsctl"
 export PATH="$S/mockbin:$PATH"
 out=$(call overview client_auth aa:bb:cc:dd:ee:01 sessiontimeout=1440 uploadrate=30 downloadrate=120 uploadquota=250 downloadquota=15)
 ck "client_auth 直连 ok" '"ok":1' "$out"
-ck "立即执行 ndsctl auth 五项参数" 'auth aa:bb:cc:dd:ee:01 1440 30 120 250 15' "$(cat "$CALL_LOG")"
+ck "立即执行 ndsctl auth 五项参数+执行认证标记" 'auth aa:bb:cc:dd:ee:01 1440 30 120 250 15 cpd_exec_auth' "$(cat "$CALL_LOG")"
 
 echo "== E. 静态：后端直连入口与 immediate 分支 =="
 sed -n '/^ov_client_auth()/,/^}/p' "$API" | grep -q 'ndsctl auth' &&
