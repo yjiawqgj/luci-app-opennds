@@ -61,6 +61,12 @@ var CSS = '\
 .zd-script-row:last-child{border-bottom:0}\
 .zd-script-name{font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:12.5px;color:#222a31;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}\
 .zd-mono{font-family:ui-monospace,Consolas,"Courier New",monospace}\
+/* FAS 启用提示：朴素弹窗，无标题栏 / 无圆角阴影 / 浅遮罩 */\
+.zd-fas-mask{position:fixed;inset:0;z-index:10000;background:rgba(24,34,44,.28);display:none;align-items:center;justify-content:center;padding:20px}\
+.zd-fas-mask.on{display:flex}\
+.zd-fas-box{background:#fff;border:1px solid #d7dde3;width:min(420px,100%);max-width:100%}\
+.zd-fas-text{font-size:13px;line-height:1.75;color:#222a31;padding:20px 20px 6px;margin:0}\
+.zd-fas-foot{display:flex;justify-content:flex-end;gap:10px;padding:12px 20px 18px}\
 @media (max-width:640px){.zd-grid3{grid-template-columns:1fr}.zd-grid1{max-width:100%}}\
 ';
 
@@ -135,7 +141,10 @@ return view.extend({
 			active: null,
 			wiredActive: false,
 			snapshot: null,
-			inited: false
+			inited: false,
+			fasEnabled: 0,          /* FAS 开关（opennds_manager.fas.enabled） */
+			fasDismissed: 0,        /* 「不再显示」标记（opennds_manager.notice） */
+			fasNoticeShown: false   /* 本次进入是否已弹过 */
 		};
 
 		var body = E('div', { 'class': 'cpd-page' });
@@ -178,6 +187,8 @@ return view.extend({
 				state.busy = j.busy;
 				state.wireless = j.wireless || [];
 				state.wired = j.wired || null;
+				state.fasEnabled = Number(j.fasEnabled) === 1 ? 1 : 0;
+				state.fasDismissed = Number(j.fasDismissed) === 1 ? 1 : 0;
 				unmatchedCount.textContent =
 					_('共 %s 个未匹配文件').format(String(j.unmatched || 0));
 				var jobs = [];
@@ -204,8 +215,36 @@ return view.extend({
 					state.inited = true;
 				}
 				renderAll();
+				maybeShowFasNotice();
 			}, function (e) {
 				CPD.toast((e && e.error) || _('获取状态失败'), 'err');
+			});
+		}
+
+		/* FAS 提示：FAS 启用 + 未选「不再显示」+ 本次会话未点过「关闭」→ 弹。
+		 * 点「关闭」只记本次会话（sessionStorage），刷新页面仍算同一会话；
+		 * 点「不再显示」写 opennds_manager 标记，长久不弹。 */
+		function maybeShowFasNotice() {
+			if (state.fasNoticeShown) return;
+			if (!state.fasEnabled || state.fasDismissed) return;
+			if (sessionStorage.getItem('cpd_fas_zone_notice_closed') === '1') return;
+			state.fasNoticeShown = true;
+			fasNoticeMask.classList.add('on');
+			zdModalEnter();
+		}
+		function closeFasNotice() {
+			fasNoticeMask.classList.remove('on');
+			zdModalLeave();
+			try { sessionStorage.setItem('cpd_fas_zone_notice_closed', '1'); } catch (e) {}
+		}
+		function neverFasNotice() {
+			fasNoticeMask.classList.remove('on');
+			zdModalLeave();
+			try { sessionStorage.setItem('cpd_fas_zone_notice_closed', '1'); } catch (e) {}
+			CPD.api('fas', 'dismiss').then(function (j) {
+				if (!j || !j.ok) CPD.toast((j && j.error) || _('保存失败'), 'err');
+			}, function (e) {
+				CPD.toast((e && e.error) || _('保存失败'), 'err');
 			});
 		}
 
@@ -851,9 +890,26 @@ return view.extend({
 				});
 		}
 
+		/* FAS 启用提示：朴素弹窗，无标题栏，一句正文 + 两按钮 */
+		var fasNoticeMask = E('div', { 'class': 'zd-fas-mask' }, E('div', {
+			'class': 'zd-fas-box', 'role': 'alertdialog', 'aria-modal': 'true'
+		}, [
+			E('p', { 'class': 'zd-fas-text' }, _('FAS 已启用，此页设置将不会生效。')),
+			E('div', { 'class': 'zd-fas-foot' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': neverFasNotice },
+					_('不再显示')),
+				E('button', { 'type': 'button', 'class': 'cbi-button cbi-button-positive', 'click': closeFasNotice },
+					_('关闭'))
+			])
+		]));
+		fasNoticeMask.addEventListener('click', function (ev) {
+			if (ev.target === fasNoticeMask) closeFasNotice();
+		});
+
 		document.addEventListener('keydown', function (ev) {
 			if (ev.key !== 'Escape') return;
-			if (scriptsMask.classList.contains('on')) closeScriptsModal();
+			if (fasNoticeMask.classList.contains('on')) closeFasNotice();
+			else if (scriptsMask.classList.contains('on')) closeScriptsModal();
 			else if (unmatchedMask.classList.contains('on')) closeUnmatchedModal();
 		});
 
@@ -940,6 +996,7 @@ return view.extend({
 		body.appendChild(unmatchedPanel);
 		body.appendChild(scriptsMask);
 		body.appendChild(unmatchedMask);
+		body.appendChild(fasNoticeMask);
 
 		loadStatus();
 

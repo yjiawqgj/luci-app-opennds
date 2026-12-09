@@ -3,7 +3,7 @@
     "description": "Grant access to openNDS captive portal configuration",
     "read": {
       "ubus": { "file": [ "read", "stat", "list" ] },
-      "uci": [ "opennds", "zone_detect" ],
+      "uci": [ "opennds", "zone_detect", "opennds_manager" ],
       "file": {
         "/usr/lib/opennds/opennds-manager-api.sh": [ "exec" ],
         "/usr/lib/opennds/zone_markers": [ "read", "stat" ],
@@ -11,13 +11,14 @@
         "/usr/lib/opennds/cpd/*": [ "read", "list" ],
         "/etc/config/opennds": [ "read" ],
         "/etc/config/zone_detect": [ "read" ],
+        "/etc/config/opennds_manager": [ "read" ],
         "/tmp/zone_up/": [ "read", "list" ],
         "/tmp/zone_up/*": [ "read", "list" ]
       }
     },
     "write": {
       "ubus": { "file": [ "write", "exec" ] },
-      "uci": [ "opennds", "zone_detect" ],
+      "uci": [ "opennds", "zone_detect", "opennds_manager" ],
       "file": {
         "/usr/lib/opennds/opennds-manager-api.sh": [ "exec" ],
         "/usr/lib/opennds/zone_markers": [ "write", "read", "stat" ],
@@ -25,6 +26,7 @@
         "/usr/lib/opennds/cpd/*": [ "write", "list" ],
         "/etc/config/opennds": [ "write" ],
         "/etc/config/zone_detect": [ "write" ],
+        "/etc/config/opennds_manager": [ "write" ],
         "/tmp/zone_up/": [ "write", "list", "read" ],
         "/tmp/zone_up/*": [ "write", "list", "read" ]
       }

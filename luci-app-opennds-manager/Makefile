@@ -16,6 +16,7 @@ include $(TOPDIR)/feeds/luci/luci.mk
 
 define Package/$(PKG_NAME)/conffiles
 /etc/config/zone_detect
+/etc/config/opennds_manager
 endef
 
 define Package/$(PKG_NAME)/postinst
@@ -34,6 +35,15 @@ define Package/$(PKG_NAME)/postinst
 	mkdir -p /usr/lib/opennds/cpd/restore
 	# 概览页轮询间隔：首次安装给默认值 5 秒；已存在则不覆盖（升级保留用户设置）
 	[ -f /usr/lib/opennds/poll.conf ] || printf '5\n' >/usr/lib/opennds/poll.conf 2>/dev/null
+	# FAS 配置（开关/端口真值/区域识别提示标记）：首次安装用打包的默认文件，
+	# 已存在则不覆盖（升级保留用户设置）
+	[ -f /etc/config/opennds_manager ] || printf '%s\n' \
+		"config opennds_manager 'fas'" \
+		"	option enabled '0'" \
+		"	option fasport_real ''" \
+		"" \
+		"config opennds_manager 'notice'" \
+		"	option fas_zone_dismissed '0'" >/etc/config/opennds_manager 2>/dev/null
 	# 日志事件回调：把 custombinauth 指向本插件的记录脚本。
 	# 只在该选项为空或仍是官方默认路径时设置，绝不覆盖用户已有的自定义脚本。
 	_cba=$$(uci -q get opennds.@opennds[0].custombinauth 2>/dev/null)
@@ -76,8 +86,8 @@ define Package/$(PKG_NAME)/prerm
 		uci -q commit opennds 2>/dev/null
 	fi
 
-	# 插件自己的 UCI 配置（区域识别 / 日志路径 / 卸载开关）
-	rm -f /etc/config/zone_detect
+	# 插件自己的 UCI 配置（区域识别 / 日志路径 / 卸载开关 / FAS 开关与提示标记）
+	rm -f /etc/config/zone_detect /etc/config/opennds_manager
 }
 exit 0
 endef

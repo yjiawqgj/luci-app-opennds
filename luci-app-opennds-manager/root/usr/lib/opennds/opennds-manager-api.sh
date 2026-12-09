@@ -2624,12 +2624,19 @@ z_status() {
 	un=$(z_unmatched_scan | grep -c .)
 	un="${un:-0}"
 
-	printf '{"ok":1,"enabled":%s,"busy":%s,"engaged":%s,"loginOptionEnabled":"%s","scope":"%s","wired":{"iface":"%s","ip":"%s","saved":%s,"current":"%s"},"wireless":[%s],"unmatched":%s}\n' \
+	# FAS 提示弹窗用：开关状态与「不再显示」标记都来自 opennds_manager
+	local fas_en fas_dis
+	fas_en=$(uci_val 'opennds_manager.fas.enabled' '0')
+	case "$fas_en" in 1) ;; *) fas_en=0 ;; esac
+	fas_dis=$(uci_val 'opennds_manager.notice.fas_zone_dismissed' '0')
+	case "$fas_dis" in 1) ;; *) fas_dis=0 ;; esac
+
+	printf '{"ok":1,"enabled":%s,"busy":%s,"engaged":%s,"loginOptionEnabled":"%s","scope":"%s","wired":{"iface":"%s","ip":"%s","saved":%s,"current":"%s"},"wireless":[%s],"unmatched":%s,"fasEnabled":%s,"fasDismissed":%s}\n' \
 		"$enabled" "$busy" "$engaged" "$(json_escape "$lo")" \
 		"$(json_escape "$scope")" \
 		"$(json_escape "$mif")" "$(json_escape "$mip")" \
 		"$wsv" "$(json_escape "$wcur")" \
-		"$cards" "$un"
+		"$cards" "$un" "$fas_en" "$fas_dis"
 }
 
 z_uploaded() { # $1=type $2=zone → 该区域门户目录里的全部门户（原名就是唯一标识）
@@ -6126,6 +6133,50 @@ st_apply() { # $@: up_action= up_rate= down_action= down_rate= iface= [fup_enabl
 }
 
 # ============================================================
+# 页面：fas（转发认证服务）
+#
+# 开关方案（2026-12-08 定稿）：
+#   - 开关状态与端口真值存 opennds_manager.fas（插件自己的配置）。
+#   - opennds 官方 fas* 键始终写合法 option，从不用 # 注释 —— UCI 的
+#     commit 会整份重写配置文件，注释行连同值一起丢失（见 uci 源码
+#     file.c 的 uci_commit → uci_export + rename）。
+#   - FAS 关闭 = opennds.fasport 写 0：opennds 源码 main.c 里
+#     `if (config->fas_port)` 才进入 FAS 分支，fasport=0 即不启用。
+#     （注意 fasport 默认是 443 非 0，所以不能用「删键/注释」来关。）
+#   - FAS 打开 = fasport 写真值；真值另存 fasport_real，关着也留着。
+# 写入走前端 stageUci（LuCI 原生暂存 + 保存并应用），这里只负责读状态
+# 与「不再显示」标记的即时落盘。
+# ============================================================
+
+fas_status() {
+	local enabled real domain ip port path faskey level nat dismissed
+	enabled=$(uci_val 'opennds_manager.fas.enabled' '0')
+	case "$enabled" in 1) ;; *) enabled=0 ;; esac
+	real=$(uci_val 'opennds_manager.fas.fasport_real' '')
+	domain=$(uci_val 'opennds.@opennds[0].fasremotefqdn' '')
+	ip=$(uci_val 'opennds.@opennds[0].fasremoteip' '')
+	port=$(uci_val 'opennds.@opennds[0].fasport' '')
+	path=$(uci_val 'opennds.@opennds[0].faspath' '')
+	faskey=$(uci_val 'opennds.@opennds[0].faskey' '')
+	level=$(uci_val 'opennds.@opennds[0].fas_secure_enabled' '')
+	nat=$(uci_val 'opennds.@opennds[0].nat_traversal_poll_interval' '')
+	dismissed=$(uci_val 'opennds_manager.notice.fas_zone_dismissed' '0')
+	case "$dismissed" in 1) ;; *) dismissed=0 ;; esac
+	# 端口框显示真值：关闭时 opennds.fasport=0，但用户填的端口仍在真值里
+	[ -n "$real" ] || real="$port"
+	printf '{"ok":1,"enabled":%s,"port":"%s","domain":"%s","ip":"%s","path":"%s","faskey":"%s","level":"%s","nat":"%s","dismissed":%s}\n' \
+		"$enabled" "$(json_escape "$real")" "$(json_escape "$domain")" \
+		"$(json_escape "$ip")" "$(json_escape "$path")" "$(json_escape "$faskey")" \
+		"$(json_escape "$level")" "$(json_escape "$nat")" "$dismissed"
+}
+
+fas_dismiss() { # 区域识别页弹窗「不再显示」：即时写标记并 commit
+	uci -q set 'opennds_manager.notice.fas_zone_dismissed'='1' || out_err '写入标记失败'
+	uci -q commit opennds_manager || out_err '写入标记失败'
+	printf '{"ok":1}\n'
+}
+
+# ============================================================
 # 页面：sys（LuCI 框架保存/复位按钮的 uci 暂存通道）
 # uci_stage 只写 /tmp/.uci 增量、不 commit —— openwrt 顶部的
 # 「未保存的配置: N」指示器与复位按钮都以这份增量为数据源。
@@ -7064,6 +7115,16 @@ case "$PAGE" in
 			validate) wg_validate "$@" ;;
 			apply) wg_apply "$@" ;;
 			*) out_err "walledgarden：未知子命令 $SUB" ;;
+		esac
+		;;
+	fas)
+		[ $# -ge 2 ] || out_err 'fas：缺少子命令'
+		SUB="$2"
+		shift 2
+		case "$SUB" in
+			status) fas_status ;;
+			dismiss) fas_dismiss ;;
+			*) out_err "fas：未知子命令 $SUB" ;;
 		esac
 		;;
 	access)

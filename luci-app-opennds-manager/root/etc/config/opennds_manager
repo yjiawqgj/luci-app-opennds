@@ -1,0 +1,6 @@
+config opennds_manager 'fas'
+	option enabled '0'
+	option fasport_real ''
+
+config opennds_manager 'notice'
+	option fas_zone_dismissed '0'

@@ -47,6 +47,12 @@
     "action": { "type": "view", "path": "opennds_manager/walledgarden" },
     "depends": { "acl": [ "luci-app-opennds-manager" ] }
   },
+  "admin/services/opennds-manager/fas": {
+    "title": "FAS 配置",
+    "order": 72,
+    "action": { "type": "view", "path": "opennds_manager/fas" },
+    "depends": { "acl": [ "luci-app-opennds-manager" ] }
+  },
   "admin/services/opennds-manager/router": {
     "title": "路由器访问",
     "order": 75,
