@@ -1,6 +1,6 @@
 #!/bin/sh
 # t21：页面结构与四开关体验修复的静态断言
-#  - 导航顺序：概览 → 区域识别 → 自动认证 → 可信任 → 黑名单 → 访问限制 → Walled Garden → 路由器访问 → 设置 → 日志
+#  - 导航顺序：概览 → 区域识别 → 自动认证 → 可信任 → 黑名单 → 访问限制 → Walled Garden → FAS → 路由器访问 → 设置 → 日志
 #  - 会话管理页已删除；特权客户端改名可信任客户端；自动认证独立成页
 #  - 概览四卡说明文字；三卡状态跨刷新缓存；黄灯存活期超时兜底
 set -u
@@ -26,7 +26,7 @@ d=json.load(open('luci-app-opennds-manager/root/usr/share/luci/menu.d/luci-app-o
 items=[(k.rsplit('/',1)[-1],v.get('order')) for k,v in d.items() if k.count('/')==3]
 print(' '.join(k for k,_ in sorted(items,key=lambda x:x[1])))
 ")
-ck '导航顺序' "$order" 'overview zone autoauth exempt blacklist access walledgarden router settings log'
+ck '导航顺序' "$order" 'overview zone autoauth exempt blacklist access walledgarden fas router settings log'
 if grep -q 'opennds_manager/session' "$MENU"; then echo '  FAIL 会话管理还在导航里'; fail=1; else echo '  OK   会话管理已移除导航'; fi
 if [ -f "$V/session.js" ]; then echo '  FAIL session.js 未删除'; fail=1; else echo '  OK   session.js 已删除'; fi
 has "$V/exempt.js" "_('可信任客户端')" '可信任页标题'
